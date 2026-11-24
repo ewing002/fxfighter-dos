@@ -443,13 +443,48 @@ static unsigned raw_input(int p)
     return H.input ? H.input(p) : 0;
 }
 
+/* Az eredeti billentyű-ESEMÉNYEKET kap (0x12adc gyűrűpuffer): gombnyomásonként egy lépés, nem a lenyomva tartott
+ * állapotot. A port szintalapú bemenetéből éleket képez: az irányok lenyomáskor lépnek, majd 0,4 mp után 0,16 mp-enként
+ * ismétlődnek; az ütés/rúgás csak lenyomáskor számít. slot: 0, 1 = menu_key (P1, P2), 2, 3 = a választók. */
+static struct { unsigned prev; uint32_t next[4]; } g_ed[4];
+static unsigned fe_edge(int slot, unsigned in, int prime)
+{
+    uint32_t now = fe_time();
+    unsigned out = 0;
+    for (int b = 0; b < 6; b++) {
+        unsigned bit = 1u << b;
+        if (!(in & bit)) continue;
+        if (!(g_ed[slot].prev & bit)) {
+            if (!prime) out |= bit;
+            if (b < 4) g_ed[slot].next[b] = now + 0x74800;
+        } else if (b < 4 && (int32_t)(now - g_ed[slot].next[b]) >= 0) {
+            out |= bit;
+            g_ed[slot].next[b] = now + 0x30888;
+        }
+    }
+    g_ed[slot].prev = in;
+    return out;
+}
+static unsigned raw_input(int p);
+static unsigned merged_input(void)          /* egy játékos mód: bármelyik eszköz (a P2 bal/jobb felcserélve) */
+{
+    unsigned a = raw_input(0), o = raw_input(1);
+    if (o & (IN_FWD | IN_BACK)) o ^= IN_FWD | IN_BACK;
+    return a | o;
+}
+static void ed_prime(void)                  /* a már lenyomott gombok nem számítanak: a képernyő váltásakor hívjuk */
+{
+    fe_edge(0, raw_input(0), 1); fe_edge(1, raw_input(1), 1);
+    fe_edge(2, merged_input(), 1); fe_edge(3, raw_input(1), 1);
+}
+
 /* 0x201e8 (0x12adc + 0x1ffda + 0x20114): a két játékos bemenetéből egy menükód:
  * fel 0xc8, le 0xd0, bal 0xcb, jobb 0xcd, ütés vagy rúgás 0x39 (a kódok VAGY-olódnak, mint az eredetiben) */
 static uint8_t menu_key(void)
 {
     uint8_t k = 0;
     for (int p = 0; p < 2; p++) {
-        unsigned in = raw_input(p);
+        unsigned in = fe_edge(p, raw_input(p), 0);
         for (unsigned b = 0x10; b <= 0x20; b <<= 1) {
             if (!(in & b)) g_deb[p] &= ~b;
             else if (!(g_deb[p] & b)) g_deb[p] |= b;
@@ -540,6 +575,7 @@ typedef struct {
     uint8_t  doorsnd;                       /* 0x97e35 */
     uint8_t  moving;                        /* local_24 */
     unsigned in;                            /* 0x97d3a */
+    unsigned pend;                          /* az eddig be nem dolgozott gombnyomások (az eredeti gyűrűpuffere) */
     uint32_t hc_t;                          /* 0xa4874: a hendikep állításának ismétlése */
     uint32_t next;                          /* a videó következő képkockájának ideje */
     Vid8     vid;
@@ -576,6 +612,7 @@ static void sel_strip(const uint8_t *strip, int y, int scroll)
 static int sel_input(int p, uint32_t now)
 {
     SelP *s = &S[p];
+    s->in = s->pend; s->pend = 0;
     if (p == 0) {
         if ((s->in & 1) == 1) { sfx_play(1, 1); s->target += 0x28; }
         if (s->in & 2) { sfx_play(1, 1); s->target -= 0x28; }
@@ -679,7 +716,7 @@ static int select_1p(void)
     clear_rect(g_work + 0x14287, 9, 6);
     flip();
     memcpy(g_screen, g_work + 800, 0x3480 * 4);
-    g_deb[0] = g_deb[1] = 0;
+    g_deb[0] = g_deb[1] = 0; ed_prime();
     uint32_t t0 = fe_time(), deadline = t0 + 0x234332d;            /* 31 másodperc */
     s->hc_t = S[1].hc_t = t0;
     pal_from(g_work, 0x100); pal_apply();
@@ -687,12 +724,7 @@ static int select_1p(void)
         if (done || g_quit) break;
         uint32_t now = fe_time();
         sel_strip(strip, 0xa2, s->cur);
-        s->in = raw_input(0);                   /* egy játékos módban bármelyik eszköz vezérel: a nyilak (P2) is */
-        {
-            unsigned o = raw_input(1);
-            if (o & (IN_FWD | IN_BACK)) o ^= IN_FWD | IN_BACK;          /* a P2 bal/jobb a menükben fel van cserélve */
-            s->in |= o;
-        }
+        s->pend |= fe_edge(2, merged_input(), 0);   /* egy játékos módban bármelyik eszköz vezérel: a nyilak (P2) is */
         if (key_hit(1)) { cls(); flip(); ret = 1; break; }
         if (!s->ok) {
             if (s->cur == s->target) {
@@ -762,7 +794,7 @@ static int select_2p(void)
     cls();
     flip();
     memcpy(g_screen + 0x2a80, g_work + 800, 0x27b0 * 4);
-    g_deb[0] = g_deb[1] = 0;
+    g_deb[0] = g_deb[1] = 0; ed_prime();
     uint32_t t0 = fe_time(), deadline = t0 + 0x234332d;
     S[0].hc_t = S[1].hc_t = t0;
     pal_from(g_work, 0x100); pal_apply();
@@ -771,7 +803,7 @@ static int select_2p(void)
         uint32_t now = fe_time();
         sel_strip(strip, 1, S[0].cur);
         sel_strip(strip, 0xa2, S[1].cur);
-        S[0].in = raw_input(0); S[1].in = raw_input(1);
+        S[0].pend |= fe_edge(2, raw_input(0), 0); S[1].pend |= fe_edge(3, raw_input(1), 0);
         if (key_hit(1)) { cls(); flip(); ret = 1; break; }
         for (int p = 0; p < 2; p++) {
             SelP *s = &S[p];
@@ -921,7 +953,6 @@ static void title_exit(void)                /* 0x18cf4 */
 /* visszaad: 0 = az állapot (g_state) be van állítva, -1 = kilépés */
 static int title_menu(void)
 {
-    uint32_t t_rep = fe_time();             /* local_40: a gombismétlés órája */
     int l = 0, phase = 0;                   /* local_5c, local_24 */
     uint8_t key = 0, prev;
     sfx_stop_all();
@@ -936,7 +967,7 @@ static int title_menu(void)
     g_doors = g_work + 64800;
     pal_from(img, 0x100); pal_apply();
     cls(); flip(); cls(); flip();
-    g_deb[0] = g_deb[1] = 0;
+    g_deb[0] = g_deb[1] = 0; ed_prime();
     g_by = 0xf0;
     g_step = 1;
     title_colours();
@@ -1049,7 +1080,7 @@ static int title_menu(void)
             }
             break;
         }
-        if (fe_time() - t_rep > 0x30888) key = menu_key();
+        { uint8_t k2 = menu_key(); if (k2) key = k2; }      /* az élképzés a menu_key-ben van (fe_edge) */
         prev = key;
         if (title_input(&key)) {
             switch (g_sel & 7) {
@@ -1062,7 +1093,6 @@ static int title_menu(void)
         }
         flip();
         if (now - g_idle > 10000000) break;
-        if (prev != key) t_rep = fe_time();
         if (key_hit(1)) {                   /* Esc: a QUIT pontra ugrik */
             g_sel = 4;
             title_colours();
@@ -1273,7 +1303,7 @@ static void vs_screen(void)
     uint32_t t = fe_time(), end = t + 0x369999;
     int skip = any_key();                   /* a már lenyomott gomb nem számít */
     (void)skip;
-    g_deb[0] = g_deb[1] = 0; (void)menu_key();
+    g_deb[0] = g_deb[1] = 0; ed_prime(); (void)menu_key();
     for (int done = 0; !done && !g_quit; ) {
         if ((int32_t)(fe_time() - end) >= 0) done = 1;
         if (menu_key() || any_key()) done = 1;
@@ -1489,6 +1519,7 @@ static int planet_screen(int def)
     g_deb[0] = g_deb[1] = 0;
     int res = 0;
     (void)any_key();
+    ed_prime();
     while (!res && !g_quit) {
         now = fe_time();
         /* ---- 0x17739: bemenet ---- */
