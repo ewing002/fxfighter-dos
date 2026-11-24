@@ -34,6 +34,9 @@ int asf_decode(const uint8_t *d, size_t n, int16_t **pcm, int *rate)
     if (bs == 0 || bs > 256 || nb > 1000000) return 0;
     *rate = d[0x24] | (d[0x25] << 8);
     if (*rate < 4000) *rate = 22050;
+    /* DOS: a fejléc mindenhol 44100 Hz-et ír, de a minták bájtra azonosak a Turbo 22050 Hz-es fájljaival (és a nevekben is
+     * ott a 22: crowd22, bleep122...): a valódi lejátszási frekvencia 22050 */
+    if (cmp_dos_bias) *rate = 22050;
     int16_t *out = malloc(sizeof(int16_t) * ((size_t)nb * bs + 2));
     if (!out) return 0;
     int32_t prev = 0, prev2 = 0;
