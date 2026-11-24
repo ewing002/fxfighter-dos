@@ -1,0 +1,226 @@
+# FX Fighter (DOS, 1995) – a Turbo port DOS-os forkja
+
+Ez a repó a `D:\ai\visszaforditasok\Fx Fighter Win\port` (FX Fighter Turbo, Windows, 1996) port forkja, a `dos` ágon.
+A Turbo repó `turbo` néven távoli tárolóként van beállítva, a közös git-történet miatt a javítások `git cherry-pick`-kel áthozhatók.
+
+## Az eredeti
+- CD: `01 Fx Fighter.iso` (adat) + 31 hangsáv OGG-ban (`02`–`32 Fx Fighter.ogg`), `Fx Fighter.cue`.
+- `FIGHT.EXE`: Watcom C, DOS/4G (LE formátum), BRender 1.1 (1995. február, fixpontos).
+  A benne maradt RCS-azonosítók: `fight.c 1.230`, `fmoves.c 1.180`, `fcamera.c 1.135`, `fai.c 1.53`, `fspmoves.c 1.45`,
+  `fsupport.c 1.118`, `ffloors.c 1.10`, `fhscores.c 1.48` (1995. május). A Turbo ugyanennek a kódnak a továbbfejlesztése
+  (MSVC, BRender 1.2.2).
+- Az adatok laza fájlok a `FIGHT\` mappában (nincs `FIGHT.PAC`).
+
+## Összevetés a Turbóval (az adatformátumok)
+| | DOS | Turbo | A portban |
+|---|---|---|---|
+| Modellek (`.dat`) | BRender, 16 testrész | ugyanaz | változatlan betöltő |
+| Animációk (`.ani`) | 16 csont | ugyanaz | változatlan |
+| Tömörítés (`.cmp`) | ugyanaz, de a DOS-os kicsomagoló (`0x111fa`) minden kimeneti bájtból 1-et levon | a Turbo-port nem von le (a `fi%d.cmp`-nél kézzel igen) | `cmp_dos_bias` |
+| Hangok (`.asf`, `.fxl`) | ugyanaz | | változatlan |
+| Mozdulatok (`.hdr` 36 B, `.ste` 12 B) | ugyanaz a formátum; a lista a Turbo listájának eleje, azonos indexekkel, de a mozdulatok 20–30%-ánál más a fejléc vagy az átmenet | | változatlan (az adat hozza a DOS-os viselkedést) |
+| Anyagok | a `FIGHT.EXE`-be fordítva (0x93ac8, 110 db, `br_material` 0x4c bájt) | `boutgfx/material.mat` | `src/dos_materials.h` (`tools/gen_dos_mats.py`) |
+| Paletta | a `bgrounds/pic%d.cmp` fejléce után | `bgrounds/picp%x.cmp` | `dos_pic_split` |
+| Palettabankok | `BANKn` = 16·(n−1) | 10 + 16·(n−1) | `g_bank0` |
+| Háttér | `pic%d.cmp`: RAW kép („mhwanh”, 32 B fejléc: BE szélesség, magasság, színszám) + 768 B RGB paletta + 640×200 | 640×200 nyers | `dos_pic_split` |
+| HUD | `boutgfx/<név>.cmp` nyers képek, a méretük és a helyük a kódban, 320×200-as képernyőre | `boutgfx/*.pix` | `draw_hud_dos`, `ui_load_bout_dos` |
+| Menük | 2D képernyők (`front/*.cmp`, `fighters/planets*`) | 3D szkript-VM | **hiányzik** (`fe3d*` nem használható) |
+| Sprite-effektek | nincsenek (`sfx/*.slb` nincs) | | kimarad |
+| Videók (`.brp`) | BRPP 1-es verzió | 2-es verzió | nincs ellenőrizve |
+| Zene | 31 sáv, Ogg Vorbis (44,1 kHz sztereó); harcban `3·aréna + 1` | 13 sáv, MP3; harcban `aréna + 2` | `music/trackNN.ogg` (libvorbisfile), `tools/copy_dos_music.py` |
+| Harcosok | 9 (`fm1`–`fm9`) + low-poly `fl%d.dat` (4 MB-os mód); a 8-asnak nincs textúrája | 11 + Jerzan | a textúra opcionális |
+| Arénák | 10 (0–9), padló: `floor_h/m/l%d` | 12 | |
+| Egyéb | `weapons/weapon01-04.dat`, `fonts/`, `front/colmap.tab`, `front/planets.tab` | | nincs feldolgozva |
+
+## A DOS-os FIGHT.EXE visszafejtése
+- `tools/le.py`: LE-betöltő. Az objektumokat a báziscímükre rakja és alkalmazza a fixupokat, így a címek közvetlenül olvashatók.
+  `python tools/le.py FIGHT.EXE fight_dos.bin` lapos képet is ír (bázis `0x10000`, Ghidrában raw binaryként betölthető).
+  Objektumok: 1 = kód (`0x10000`, `0x60238` bájt), 2 = `0x80000`, 3 = adat (`0x90000`, `0x3e4d0` bájt), belépési pont `0x3bf50`.
+- A Turbo címei (`docs/ROADMAP.md`, kódkommentek `0x4xxxxx`) itt **nem érvényesek**; a DOS-os megfelelőiket egyenként kell megkeresni.
+- Ami eddig megvan:
+  - `0x93ac8`: anyagtábla, `0x95b70`: darabszám, `0x2d0bf`: a másoló ciklus (BrMaterialAllocate).
+  - Fájlofszet szerint bájtra egyező táblák: `COMBO_SCALE` (fájl `0x93283`), `REACT_NORMAL` (fájl `0x91c18`).
+  - A `VICTIM_PARTS` bájtos tömbként van (fájl `0x93218`), a Turbóban int32.
+  - Nem találhatók meg változatlanul: `REACT_MOVE`, `LIMB_SETS`, a kamera-előbeállítások, a létratábla – ezeket újra ki kell nyerni.
+
+## Állapot
+- Kész (1. lépés): laza fájlos betöltés (`pac_open` mappát is elfogad), DOS-os anyagok, paletta és háttér, a 9 harcos és a 10 aréna
+  betölt, a harc fut (szimulátorban és képernyőképen ellenőrizve). A menük helyett egyből harc indul.
+- Kész (2. lépés): a DOS-os kicsomagoló −1-es eltolása (`cmp_dos_bias`), és a HUD a DOS EXE szerint (lásd lent).
+- Kész (3. lépés): zene Ogg Vorbisból, a harci sáv a DOS EXE szerint (lásd lent, „Zene”).
+- Kész (4. lépés): Ghidra-dekompilálás, a menük állapotgépe, az eredeti főmenü és a meccsek indítása a menüből (`src/dosfe.c`).
+- A harcmotor, az AI, a kamera és a táblák egyelőre a Turbo értékeivel futnak.
+
+## Teendők (javasolt sorrend)
+1. **Táblák és konstansok** a DOS EXE-ből: reakciók, ütésvonalak, kamera, AI, létra, ugrás, játékfrekvencia (a Turbo 48 Hz-e itt is áll-e).
+2. **Menük** (lásd „Menük”): a DOS-os videókodekek (logók, bevezető, harcosválasztó előnézete), harcosválasztók, bolygóképernyő (3D),
+   beállítások, folytatás, rekordtábla, torna.
+3. **Színezés**: a BRender 1.1 indexvilágítás a DOS-os anyagértékekkel (`ka`/`kd`/`ks` eltér), a csillanás színe (most 127, tipp).
+4. Videók (BRPP 1), low-poly mód, fegyverek (`weapons/`) – megnézni, használja-e az eredeti.
+
+## HUD (fsupport.c, kész)
+A képek betöltője `0x137bd` (beolvasás + kicsomagolás, méret nélkül). A kirajzoló `0x13a48(cél, forrás, szélesség, sorhossz, magasság)`:
+a cél a 320 széles képernyő (`[0xb8484]` + y·320 + x), a 0 értékű pixeleket kihagyja. A 3D nézet teteje `[0xb82a0]+0x16` (harcban 0).
+A port 320×200-as koordinátákban rajzol, 4:3-ra nyújtva (`ui_begin_dos`).
+
+| Kép | Méret | Hely (x, y) | Megjegyzés |
+|---|---|---|---|
+| `panel` | 268×44 lap | keret: (0,0,134,24) → (2,3), (134,0,134,24) → (184,3) | `0x13f01` |
+| névtábla | 48×10 a panelképről | P1 (8,17), P2 (264,17) | lapon x: `0x95d92`, y: `0x95d9c` harcosonként |
+| életerőcsík | 98 px = 120 pont | P1 x=20, P2 x=202, y=5 | a kiürült részt a lap (0,24) sorából rajzolja rá (P1 balról, P2 jobbról) |
+| menetjelző | 8×8 | P1 (64+8k,18), P2 (248−8k,18) | megnyert: lap (243,24), hátralévő: (251,24) |
+| végzáró | 3×8, lap (259,24) | (64+c,18), (253−c,18) | `c` = `0x95d8e` (0); a port nem rajzolja |
+| `timer` | 264×24, 24×24-es jelek | egyesek (159,1), tízesek (137,1) | `0x15eba`; 10. jel = végtelen (148,1) |
+| `round` + `rndnumbr` | 130×28; 284×52 (két 26 soros lap) | (76,58); számjegy (212,59) | `0x15fe1`; jelek x/szélesség: `0x95da4`/`0x95dce` (1. lap), `0x95db8`/`0x95dd8` (2. lap) |
+| `fight` | 180×46 | (66,90) | `0x1615f` (ugrótábla `0x16130`) |
+| `ko` | 138×44 | (90,78) | |
+| `ringout` | 252×40 | (32,80) | |
+| `timeover` | 230×32 | (46,84) | |
+| `draw` | 172×46 | (70,76) | a port még nem használja |
+| `suddeath` | 180×64 | (70,68) | a fájl 800 bájttal hosszabb; a port még nem használja |
+| `winner` | 188×36 | (68,128) | |
+| `youwin` / `youlose` | 194×32 / 226×32 | (64,128) / (48,128) | |
+| `pause` | 192×32 | (64,90) | `0x2dd53` |
+| `continue` | 174×24 | (43,64) | `0x2cb01`; a port még nem használja |
+| `combo` | 79×34 lap | P1 x=24, P2 x=220, y = 15 + animáció | `0x16543`: két 8 px-es számjegy + felirat (70 px); a port még nem rajzolja |
+| óra (perc:mp) | `timer` jelek | (250, 170), (296, 170) | `0x16480`, külön módban (`0xa49c0`/`0xa49c4`); a port nem rajzolja |
+
+A nem használt képekhez (DRAW, SUDDEATH, CONTINUE, kombószámláló) a megfelelő játékmenet-ág is kell; ezek a menükkel együtt jönnek.
+
+## Zene (kész a harci részre)
+- A CD-lejátszás MSCDEX-en át (int 2Fh, `0x1510`): `0x33690(meghajtó, sáv)` indít, `0x3378c` újraindítja, ha véget ért
+  (automatikus ismétlés; a `-r` kapcsoló kikapcsolja), `0x338ee` leállít; a közös belépő `0x3389b(sáv)`:
+  `sáv > 0` lejátszás, `< 0` leállítás, `0` = nem vált. Az aktuális sáv: `0xb88dc`.
+- Harc (`0x1e31e`, `0x1e9db`, `0x1f051`): `3 · (aréna − 1) + 4`, az aréna (`0x983da`) 1–9 (`0x148e0` 1 alá nem engedi),
+  vagyis a hosszú sávok: 4, 7, 10, 13, 16, 19, 22, 25, 28.
+- Menük: 2 (`0x1db6c`…, `0x1b556`), 3 (`0x1edcc`, `0x1e161`, `0x1e954`), 30 (`0x1c7ec`), 32 (`0x1e35b`),
+  `3·n + 5` (`0x1eb55`, egy menüválasztás szerint). A rövid sávok (`3·n + 5`, `3·n + 6`, 29, 31) pontos helye a menükkel együtt jön.
+- A port: `music/trackNN.ogg` (vagy `.mp3`), libvorbisfile, ismétléssel; a CD-rip OGG-fájlait a `tools/copy_dos_music.py`
+  másolja át újrakódolás nélkül. Teszt hangkimenet nélkül: `FX_MUSICTEST=<sáv>` (dekódol 5 mp-et és kilép);
+  `FX_AUTOTEST=1` mellett a program kiírja az indított sávot (`music: track N (ogg)`).
+
+## Menük (ftitle.c és társai; `src/dosfe.c`)
+A menüket az eredeti szoftveresen rajzolja egy 320×200-as, 8 bites rajzpufferbe, amit a `0x16e48` (BRender double buffer, eszközfüggvény
+`0x653c0`) a képernyőre **másol**: egyetlen puffer van, a tartalma megmarad a képkockák között (ezért elég pl. a választó hátterét egyszer kirajzolni).
+A port ugyanígy dolgozik: `dosfe.c` egy rajzpufferrel, palettával és az eredeti kirajzolókkal; a kimásolt kép textúraként kerül ki, 4:3-ban.
+A képernyők blokkoló ciklusok, mint az eredetiben; a meccs idejére a vezérlés visszakerül a főciklushoz (`dosfe_run` ↔ `ST_FIGHT`).
+
+### Visszafejtő környezet
+- Ghidra 12.2 fej nélkül: `D:\ai\workdir\Fx Fighter\tools\ghidra_dos.bat import|export` (a lapos képet tölti be, bázis `0x10000`).
+  Szkriptek: `tools/ghidra/SeedDos.java` (Watcom `__watcall` konvenció: EAX, EDX, EBX, ECX; függvénykezdetek; adatmutatók a fixupokból),
+  `tools/ghidra/ExportDos.java` (hivatkozások, `names.txt` szerinti nevek, a `__CHK` verem-ellenőrző kiiktatása, cdecl-felismerés, export).
+  Kimenet: `D:\ai\workdir\Fx Fighter\decomp\fight_dos_decomp.c` és `fight_dos_asm.txt` (1066 függvény). Az ismert nevek: `tools/ghidra/names_dos.txt`
+  (az exporthoz a `decomp\names.txt`-be kell másolni). Egy függvény kiírása: `tools\fn.sh <név vagy cím>`.
+
+### A felső szintű állapotgép (`0x1d915`, állapot: `0xa445c`)
+| Állapot | Mi történik | Függvények | A portban |
+|---|---|---|---|
+| 9 | logók: `gte.brp`, `front/gtecopy.cmp` (2 mp, úsztatva), `argonaut.brp` | `0x1bdec` videó, `0x1ba66` kép | **kész** |
+| 0xb, 0x21 | bevezető: `welcome` hangbank, `kw_1.brp`, 1 mp, `cuts.brp` (CD 2-es sáv) | | **kész** |
+| 0xd | főmenü, CD 2-es sáv | `0x17fd4` | **kész** |
+| 0xe | bemutató: P1 körbejár 1–8, P2 véletlen, aréna = P1 (1/16: 0), 7-es nehézség; előtte harcos-ismertető (`0x1c194`, `playinfo.cmp` + `f%d.brp`), utána rekordtábla (`0x1cf93`) és `intro1–8.brp` / `credits.brp` | `0x2d5ae(1,1)` | a harc és az utána jövő videó kész; az ismertető és a rekordtábla hiányzik |
+| 0xf | beállítások | `0x22dda` | hiányzik |
+| 0x14 | 1 játékos: CD 3; harcosválasztó (`0x241ef`, `select1p.cmp` + `f%d.brp`), ellenfelek sorrendje `0x1d53e` = 7, 6, 2, 5, 3, 8, 4, 1, 9; meccs előtt bolygóképernyő (`0x236d8` / `0x16f11`, 3D); aréna = az ellenfélé; győzelem után `px%d.brp`, 8 győzelem után `win.brp` + `pxan.brp` → 0x20; vereség: folytatás (`0x2c680`), `lose.brp` | | kész: választó, bolygóképernyő (az ellenfél választása), meccs előtti VS-képernyő, sorrend, meccsek, folytatás (4 kredit), a bolygórobbanás- és a záróvideók |
+| 0x15 | két játékos: CD 3; választó `0x24b22` (`select2p.cmp`); meccs után folytatás, statisztika (`0x1c79b`) | | kész: választó (hendikeppel), VS-képernyő, meccs, folytatás, statisztika, utána újra a választó vagy a főmenü |
+| 0x16 | torna: nevezés `0x19ceb` (`register.cmp`), ágrajz `0x1aaec` (`tree.cmp`), rangsor `0x1b4fb` (`tourrank.cmp`) | | hiányzik |
+| 0x20 | befejezés: CD 31, rekord-névbeírás `0x311d8` (3D betűk), `credits.brp` | | a videó kész, a névbeírás hiányzik |
+
+Egy `0x2d5ae` hívás egy menet; az eredménye 1 = a meccs folytatódik, 2 / 3 = a P1 / P2 **vesztette el** a meccset, −2 = megszakítva.
+Az 1 játékos módban a győzelmek száma `0x96879`, a legyőzöttek bitjei `0x967f0`; a játékos kreditjei `0x9a1de` (4).
+
+### Főmenü (`0x17fd4`, kész)
+- Képek: `front/doors.cmp` (320×200 RAW: az ajtók és minden keretelem egy lapon), `front/barrel.cmp` (112×128: a henger palástja, 8 pont × 16 sor).
+- Hangbank: `title` az 1-es és 2-es helyen (`0x32430`), lejátszás `0x32a11(bank, sorszám)`.
+- Fázisok: 1 ajtónegyedek a sarkokból (3 px/lépés), 2 oldalsó elemek, 3 felső/alsó elemek (2 px/lépés), 4 palettavillanás (`0x1d233`) és az FX logó,
+  5 várakozás 0x37 lépésig, 6 a FIGHTER felirat, 7 a henger feljön (y 240 → 140) és a kijelölt pontra fordul.
+- A darabok kirajzolója `0x17ee5(x, y, forrás, szél, 320, mag, xirány, ylépés)` → `0x13b23` (0 = átlátszó, vízszintes/függőleges tükrözés).
+- A henger `0x18ef3`: soronként a `0x16e91` görbülettábla szerinti textúrasor, a szélek felé a 0x76–0x80 színek sötétítve.
+  A menüpontok felirata a 0x70+n színnel van rajzolva: a kijelölté fehér, a többié fekete (`0x18d3c`).
+- Bemenet `0x201e8`: a két játékos bemenetéből fel 0xc8, le 0xd0, bal 0xcb, jobb 0xcd, ütés/rúgás 0x39; ismétlés 0x30888 órajelenként (1/6 mp).
+  Esc a QUIT pontra ugrik. 10 000 000 órajel (8,4 mp) tétlenség után bemutató (0xe).
+- Időzítés: PIT-órajel (1 193 180 Hz, `0x34c5f`); a lépés a játéksebesség egysége (`0x95baf`: 24800, 20800, 17500, 15500; alap 24800 = 48 Hz).
+- A rekordtábla-görgetés a főmenüben (`0x30d17`) halott kód (`0x95df0` sosem 0).
+
+### Képek és adatok a menükhöz
+- `select1p`, `select2p`, `seltvs`, `configmn`, `playinfo`, `register`, `hiscore`, `statistx`, `tourrank`, `tree_fg`: 320×400 RAW, felül háttér, alul sprite-lap.
+- `fighters/planetch.cmp`: 392×32, a 9 arckép és a kijelölő keret; `planetpa.cmp`: 320×57 panel; `planettl.cmp`: 200×14 „CHOOSE YOUR OPPONENT”;
+  `fonts/hifont.cmp`: 320×28, `fonts/grnfont.cmp`: 320×24; `front/keytable.cmp`: billentyűnevek, 10 bájtos rekordok.
+- 3D: `fighters/planets.dat` / `planets4.dat` (bolygók: MOON, CYBEN, ASHRAF, SIREN, JAKE, SHEBA, VENAM, MAGNON, KIKO, KWONDO, SUN),
+  `fonts/letters.dat` (3D betűk), `front/intro.dat`, `front/planets.tab` (árnyalótábla).
+- Videók (`fight/video/*.brp`): lásd lent, „Videók”.
+
+### Videók (BRPP 1-es verzió, kész: `Vid8` a `dosfe.c`-ben)
+- Konténer: `BRPP`, folyamszám, majd folyamleírók (`BVID`: sorszám, …, 16 bájt: képkockaszám, szélesség, magasság, 8 bit), utána darabok:
+  folyam (u32), időbélyeg ms (u32), méret (u32), adat. Hang nincs (a hangot a CD és a hangbankok adják).
+- Darabok (`0x346cf(darab, kép, formátum, palettaeltolás)`):
+  - `PAL8`: u16 első szín, u16 darab, RGB hármasok → a DAC (első + eltolás).
+  - `RLEF` / `RLED` (`0x3469c`): (darab, érték) párok; darab = 0: `érték` pixel kihagyása (az előző kép marad), különben `darab` × (érték + eltolás).
+  - `AVCF` (`0x34621`): 256 × 4 bájtos kódkönyv (bal felső, jobb felső, bal alsó, jobb alsó), utána 2×2-es blokkonként egy index.
+  - `ALCD` (`0x34593`): kódkönyv, utána blokkonként egy bit (a bájtok felső bitjétől; a szélesség·magasság/32 bájt), majd az 1-es bitekhez egy-egy index.
+- Teljes képernyős lejátszó `0x1bdec(név, ismétlés, megszakítható, min. mp)`: 15 képkocka/mp (`0x1369d` órajel), a kép a képernyő közepén;
+  bármelyik gomb megszakítja a megadott idő után. Ha `0x9707b` be van állítva, az elején megszólal az 1-es bank 1-es hangja.
+- A választók ablakában 30 képkocka/mp-cel megy (`0x9b4e` órajel), 0x80 (P1) / 0xc0 (P2) palettaeltolással (a videók 64 színűek).
+- `FX_NOVIDEO=1` kikapcsolja a teljes képernyős videókat.
+
+### Harcosválasztók (`0x241ef` egy játékos, `0x24b22` két játékos; kész)
+- Kép: `front/select1p.cmp` / `select2p.cmp` (320×400): a háttér a lap tetején (1P: 168 sor a képernyő tetejére; 2P: 127 sor a 34. sortól),
+  a 168. sorban a nyolc 40 px-es arckép (`0x23c6e` körbeforgatva rajzolja), a 200. sortól a betűk (`0x96990` leíró: jelenként hely és szélesség, 14 magas),
+  a 228. sorban a P1 / P2 keret (40×36) és az ablak ajtaja (két 48×96-os szárny).
+- 1P: az arcképsor y = 162, a kijelölt a 80. oszlopnál (keret: 80,158); az ablak (80,25), a videó (88,25); név középre a (127,2) körül, óra (259,31).
+  A harcos = (eltolás/40 + 2) mod 8 + 1.
+- 2P: a P1 sora y = 1 (kijelölt: 40. oszlop), a P2-é y = 162 (240. oszlop); ablakok (12,50) és (212,50), videók x = 20 / 220; nevek y = 148;
+  óra (160,54); hendikep-számjegyek x = 135 / 172, y = 96 (fel/le állítja, 0–7, alap 3; `0x97d16`).
+- Játékosonként (`0x97d61`…): betöltendő videó, eltolás és cél (40 px egy harcos, 2 px/lépés), az ajtó állapota (1–3 nyílik, 4–6 csukódik; `0x23de9`),
+  szélessége (6 nyitva, 48 zárva), „választott” jelző. Léptetéskor az ajtó becsukódik, a futó videó végén töltődik be az új harcosé, és újra kinyílik.
+- 31 mp visszaszámlálás (`0x234332d` órajel); lejártakor az ajtók becsukódnak és a kijelölt harcos lesz a választott. Választás után 2 mp-cel lép tovább.
+  Esc: vissza a főmenübe. A 9-es harcos (RYGIL) nem választható.
+
+### Folytatás (`0x2c680`, kész: `dcont_*` a `main.c`-ben)
+- Nem külön menükép: a harc jelenete fut tovább (a szimuláció bemenet nélkül megy, a vesztes fekszik), fölötte a `boutgfx/continue.cmp`
+  (43,64) és a hátralévő másodpercek a körszám-jelekkel (`0x15fe1(62, 220, mp, 0)`: a tízesek az 1., az egyesek a 2. lapról), a panel és az óra.
+- 14 mp (`0xfeccca` órajel), CD 29-es sáv. A vesztes ütés gombja: folytatás; a rúgás 0,25 mp-cel előrébb hozza a határidőt (0,125 mp-enként);
+  Esc vagy a lejárat (a 00 után még egy másodperc): nincs folytatás.
+- A kamera lassan mozog, öt változat (a hívó `rand % 5`-öt ad): `rotn` −0,1 / +0,1 fok lépésenként, `dist` +0,01, vagy a kettő együtt
+  (`0x99b11` rotn, `0x99b15` elev, `0x99b19` dist; állandók `0x915d8`…). A portban a forgás pontos, a távolodás a port kameranagyításán át megy (közelítés).
+- Egy játékos mód: csak akkor jön, ha a játékosnak van kreditje (`0x9a1de`, induláskor 4); a folytatás egy kreditbe kerül, és ugyanaz az ellenfél jön újra.
+  Két játékos módban a kredit nem fogy; folytatás után újra a választó, különben a főmenü jön (mindkét esetben a statisztika után).
+- A portból hiányzik: a vesztes kényszerített fekvő mozdulata (0x40 / 0x41, `0x2a595`).
+- Teszt: `FX_DOSCONT=y` (1 mp után folytat) / `n` (azonnal nem), `FX_DCONT_SHOT=<ppm>` képet ment a folytatás alatt.
+
+### Statisztika (`0x1c79b`, `0x1d789`; kész: `stats_screen` a `dosfe.c`-ben)
+- Kép: `front/statistx.cmp` (keret, a szövegmező a (8,8) ponttól 304×176, 0x37-es színnel kitöltve), CD 30-as sáv.
+- „Terminál” (`0x19170` beállítás, `0x191c8` kurzor + szöveg, `0x19573` kiírás, `0x198c7` fénylés): 38×23 jel, 8×8-as jelek a lap 200. sorától
+  (40 jel egy sorban, a szóköztől; a jel háttere 0x37, a betű 0x20-as szín). Képkockánként egy jel íródik ki (`0x1369` órajel a jelek között),
+  gombnyomásra a többi azonnal; a kurzor (0x7f jel) a szöveg végén villog; a kurzor előtti 32 pixelen a 0x20-as szín 0x21–0x27-re fényesedik
+  (a 32 elemű tábla `0x96cca`; az eredeti a sor elején és kész szövegnél túlolvas rajta, a port a mögötte lévő bájtokkal együtt veszi át).
+- Tartalom: STATISTICS; PLAYER 1 / PLAYER 2; W L oszlopok harcosonként (1–8), TOTAL; a bajnoknál CHAMPION! vagy „n WINS” (egymás után nyert meccsek,
+  `0x9a181` / `0x9a183`); „F1 - RESET STATISTICS”. F1 töröl, más gomb továbblép.
+- Az adatok: `0xb7fbc`, játékosonként (2 × 0xd8) és harcosonként (0x18) rekord: győzelem, vereség (2 short), utána menetenkénti számlálók (nem látszanak).
+  A `fight/statinfo.dat` ugyanez kódolva (bájt = ~(b − 7)); a port egyelőre csak memóriában tartja, a menetenkénti számlálókat nem vezeti.
+
+### Meccs előtti képernyő (`0x236d8`, kész: `vs_screen`)
+- `front/seltvs.cmp` (VS felirat, két ablak), a két harcos videója (54,40) és (186,40), 0x80 / 0xc0 palettaeltolással, 30 képkocka/mp;
+  a nevek a 95. és a 223. oszlop közepére, y = 17 (`0x230f4`). 3 mp (`0x369999` órajel) vagy gombnyomásig. Minden meccs előtt (1P és 2P).
+
+### Bolygóképernyő (`0x16f11`, képkockánként `0x17739`; kész: `planet_screen`)
+- Az egy játékos mód minden meccse előtt (a folytatás után is): a játékos a még élő bolygók közül választja a következő ellenfelet;
+  Esc: a sorrend szerinti ellenfél. A 9-es (RYGIL, KWONDO bolygó) csak akkor jön, ha mindenki más legyőzve (akkor a választás le van zárva).
+- Jelenet (BRender): `fighters/planets.dat` (a hardverkímélő módban `planets4.dat`); a modellek eleve a helyükön vannak (a Nap az origóban).
+  A szereplők listája a fájl fordítottja (BrActorAdd az elejére fűz): 0 = OKWONDO, 1 = NKIKO, 2 = MMAGNON … 9 = FDUMMY; a PSUN a gyökérben áll.
+  Az első 10 szereplő az Y tengely körül kering (`BrMatrix34RotateY`), lépésenként `0x967b0` fokkal (0,41 … 0,15).
+  A legyőzött harcosok bolygója nem látszik (a szereplő típusa NONE). Választás → szereplő: `0x96787` = 2, 4, 3, 5, 1, 6, 7, 8, 0.
+- Anyagok: PLANETS1–8 megvilágított színrámpa (ka 0,55, kd 0,2, 16 szín a bankban), pontfény a Napban; THESUN: a `fighters/planets.cmp` (256×256) textúra fény nélkül.
+- Kamera (`main_camera`, `0x96790`): perspektivikus, 45°, hither 0,1, yon 150, aspect 1,46. A célpont (a kijelölt modell csúcsainak átlaga) és a
+  távolság (0,35–3,35, kezdetben 5, fel/le ±0,5) lépésenként 0,075-ös súllyal közelít. A kamera mátrixa `T(r, y, távolság) · RotY(θ)`,
+  ahol r a célpont vízszintes távolsága, θ = atan(x/z) (z < 0: −π) − π/2 fokban + a bolygó keringési szöge.
+- Rátétek: a `fighters/planetsb.cmp` (640×200) panoráma a −θ-val görgetve, 11 sorral lejjebb (`0x157f5`); `planettl.cmp` cím (63,6),
+  `planetpa.cmp` panel (y = 144), arckép a `planetch.cmp`-ből (22,154), célkereszt (144,84); a bolygó leírása a FIGHT.EXE-ből
+  (`0x95e7e`, 9 × 256 bájt; a port a „Inferno  :” szöveg alapján keresi meg) a terminálban (29 oszlop, `fonts/grnfont.cmp`, 0xa5 háttér, (67,152)).
+- A port a jelenetet szoftveresen rajzolja a 8 bites képpufferbe (z-puffer, csúcsonkénti fény); a BRender pontos raszterezése és
+  textúrázása (affin, árnyalótábla `front/planets.tab`) helyett közelítés. `FX_NOPLANETS=1` kihagyja a képernyőt.
+
+### Teszt
+`FX_DOSFE_SHOT=<ppm> FX_DOSFE_FRAMES=<n>`: virtuális idővel (70 képkocka/mp) fut, az n. lapozásnál 320×200-as képet ment és kilép.
+`FX_DOSFE_INPUT="340:P1DOWN 400:P1PUNCH 500:ESC"`: gombok adott képkockánál (3 képkockáig tartanak). `FX_DOSFE_STATE=0xd`: kezdőállapot.
+`FX_AUTOTEST=1` mellett a kért meccsek kiíródnak (`dos match: ...`).
+

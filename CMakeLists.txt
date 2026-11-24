@@ -5,7 +5,7 @@ set(CMAKE_C_STANDARD 11)
 find_package(SDL2 REQUIRED)
 find_package(OpenGL REQUIRED)
 
-add_executable(fxfighter WIN32 src/main.c src/assets.c src/fight.c src/audio.c src/ui.c src/fe3d.c src/fe3d_gl.c src/fe3d_vm.c src/video.c src/sprfx.c)
+add_executable(fxfighter WIN32 src/main.c src/assets.c src/fight.c src/audio.c src/ui.c src/fe3d.c src/fe3d_gl.c src/fe3d_vm.c src/video.c src/sprfx.c src/dosfe.c)
 target_include_directories(fxfighter PRIVATE ${SDL2_INCLUDE_DIRS})
 if(TARGET SDL2::SDL2)
   target_link_libraries(fxfighter PRIVATE SDL2::SDL2main SDL2::SDL2 OpenGL::GL)
@@ -16,6 +16,10 @@ if(NOT MSVC)
   target_link_libraries(fxfighter PRIVATE m)
   target_compile_options(fxfighter PRIVATE -Wall -Wextra -O2)
 endif()
+# a DOS-os CD zenéje Ogg Vorbis (music/trackNN.ogg): libvorbisfile
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(VORBISFILE REQUIRED IMPORTED_TARGET vorbisfile)
+target_link_libraries(fxfighter PRIVATE PkgConfig::VORBISFILE)
 
 # headless checks (no SDL): fight simulator, the 3D front end asset check and its script VM
 add_executable(fightsim tests/fightsim.c src/fight.c src/assets.c)

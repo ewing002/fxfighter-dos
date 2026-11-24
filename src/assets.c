@@ -17,9 +17,16 @@ static float    rdfbe(const uint8_t *p)  { uint32_t u = rd32be(p); float f; memc
 /* ============================ PAC ============================ */
 /* Layout: u32 count; count * { u32 offset; char name[80]; }
  * The last entry has an empty name and marks the end of data. */
+static int pac_open_dir(Pac *pac, const char *root);
+
+/* DOS: a FIGHT.EXE kicsomagolója (0x111fa) minden kimeneti bájtból 1-et levon; a Turboé nem.
+ * A pac_open_dir (laza DOS-os fájlok) bekapcsolja. */
+int cmp_dos_bias;
+
 int pac_open(Pac *pac, const char *path)
 {
     memset(pac, 0, sizeof *pac);
+    if (pac_open_dir(pac, path)) return 1;          /* DOS: laza fájlok a FIGHT\ mappában */
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
     fseek(f, 0, SEEK_END);
@@ -45,6 +52,105 @@ int pac_open(Pac *pac, const char *path)
         pe->offset = off;
         pe->size = (end > off && end <= pac->size) ? end - off : 0;
     }
+    return 1;
+}
+
+/* ---- DOS-os változat: a játék a FIGHT\ mappa laza fájljait olvassa (nincs FIGHT.PAC) ----
+ * A pac_open egy mappát is elfogad (a játék gyökerét, amelyben a FIGHT\ van): a fájlokat egy virtuális
+ * archívumba tölti "fight/<alkönyvtár>/<név>" nevekkel, így a hívóknak semmi sem változik.
+ * A VIDEO mappa kimarad (nagy, és a videólejátszó a fájlokat közvetlenül olvassa). */
+typedef struct { char (*name)[80]; size_t *size; char (*path)[1024]; int n, cap; } DirList;
+
+static void dl_add(DirList *l, const char *name, const char *path, size_t size)
+{
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 256;
+        l->name = realloc(l->name, (size_t)l->cap * sizeof *l->name);
+        l->size = realloc(l->size, (size_t)l->cap * sizeof *l->size);
+        l->path = realloc(l->path, (size_t)l->cap * sizeof *l->path);
+    }
+    snprintf(l->name[l->n], 80, "%s", name);
+    for (char *c = l->name[l->n]; *c; c++) *c = *c == '\\' ? '/' : (char)tolower((unsigned char)*c);
+    snprintf(l->path[l->n], 1024, "%s", path);
+    l->size[l->n++] = size;
+}
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+static void dl_walk(DirList *l, const char *dir, const char *rel, int depth)
+{
+    char pat[1100];
+    snprintf(pat, sizeof pat, "%s\\*", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (fd.cFileName[0] == '.') continue;
+        char p[1100], r[200];
+        snprintf(p, sizeof p, "%s\\%s", dir, fd.cFileName);
+        snprintf(r, sizeof r, "%s/%s", rel, fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (depth < 4 && _stricmp(fd.cFileName, "video")) dl_walk(l, p, r, depth + 1);
+        } else dl_add(l, r, p, (size_t)fd.nFileSizeLow);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+}
+static int is_dir(const char *p) { DWORD a = GetFileAttributesA(p); return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY); }
+#else
+#include <dirent.h>
+#include <sys/stat.h>
+#include <strings.h>
+static int is_dir(const char *p) { struct stat st; return !stat(p, &st) && S_ISDIR(st.st_mode); }
+static void dl_walk(DirList *l, const char *dir, const char *rel, int depth)
+{
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        char p[1100], r[200];
+        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        snprintf(r, sizeof r, "%s/%s", rel, e->d_name);
+        struct stat st;
+        if (stat(p, &st)) continue;
+        if (S_ISDIR(st.st_mode)) { if (depth < 4 && strcasecmp(e->d_name, "video")) dl_walk(l, p, r, depth + 1); }
+        else dl_add(l, r, p, (size_t)st.st_size);
+    }
+    closedir(d);
+}
+#endif
+
+static int pac_open_dir(Pac *pac, const char *root)
+{
+    if (!root || !is_dir(root)) return 0;
+    char fdir[1100];
+    snprintf(fdir, sizeof fdir, "%s/FIGHT", root);
+    if (!is_dir(fdir)) { snprintf(fdir, sizeof fdir, "%s/fight", root); if (!is_dir(fdir)) return 0; }
+    DirList l = { 0 };
+    dl_walk(&l, fdir, "fight", 0);
+    size_t total = 0;
+    for (int i = 0; i < l.n; i++) total += l.size[i];
+    int ok = l.n > 0;
+    if (ok) {
+        pac->data = malloc(total ? total : 1);
+        pac->entries = calloc((size_t)l.n, sizeof(PacEntry));
+        size_t off = 0;
+        for (int i = 0; i < l.n && ok; i++) {
+            FILE *f = fopen(l.path[i], "rb");
+            if (!f || fread(pac->data + off, 1, l.size[i], f) != l.size[i]) ok = 0;
+            if (f) fclose(f);
+            PacEntry *pe = &pac->entries[pac->count++];
+            memcpy(pe->name, l.name[i], 80);
+            pe->offset = (uint32_t)off;
+            pe->size = (uint32_t)l.size[i];
+            off += l.size[i];
+        }
+        pac->size = total;
+    }
+    free(l.name); free(l.size); free(l.path);
+    if (!ok) { pac_close(pac); return 0; }
+    cmp_dos_bias = 1;
     return 1;
 }
 
@@ -77,7 +183,8 @@ const uint8_t *pac_get(const Pac *pac, const char *name, size_t *size)
 
 /* ============================ CMP ============================ */
 /* u32 unpacked size, then: c < 0x80 -> repeat next byte c+2 times,
- *                          c >= 0x80 -> copy 256-c literal bytes. */
+ *                          c >= 0x80 -> copy 256-c literal bytes.
+ * DOS (cmp_dos_bias): minden kimeneti bájt a tárolt érték - 1 (FIGHT.EXE 0x111fa: dec dl / dec al). */
 uint8_t *cmp_decode(const uint8_t *src, size_t n, size_t *out_size)
 {
     if (!src || n < 4) return NULL;
@@ -101,6 +208,7 @@ uint8_t *cmp_decode(const uint8_t *src, size_t n, size_t *out_size)
             p += k; o += k;
         }
     }
+    if (cmp_dos_bias) for (size_t i = 0; i < o; i++) out[i]--;
     if (out_size) *out_size = total;
     return out;
 }
@@ -139,6 +247,25 @@ int pal_load_pixelmap(const uint8_t *d, size_t n, Rgb pal[256])
         p = q + len;
     }
     return 0;
+}
+
+/* DOS-os teljes képernyős kép (bgrounds/pic%d.cmp, a front mappa képei, fighters/planetsb.cmp) a CMP kicsomagolása után:
+ * RAW képformátum: 32 bájt fejléc ("mhwanh", u16 BE verzió, u16 BE szélesség, u16 BE magasság, u16 BE színszám),
+ * színszám × 3 bájt 8 bites RGB paletta, utána a sorfolytonos 8 bites pixelek (a háttereknél 640×200).
+ * Visszaadja a pixelek elejét a kicsomagolt pufferben (NULL, ha nem ilyen kép), a palettát pal-ba írja (ha nem NULL). */
+const uint8_t *dos_pic_split(const uint8_t *u, size_t usz, Rgb pal[256], size_t *npix)
+{
+    if (!u || usz < 32 || memcmp(u, "mhwanh", 6)) return NULL;
+    int w = (u[8] << 8) | u[9], h = (u[10] << 8) | u[11], nc = (u[12] << 8) | u[13];
+    if (nc <= 0 || nc > 256) nc = 256;
+    size_t po = 32 + (size_t)nc * 3;
+    if (usz < po + (size_t)w * h) return NULL;
+    if (pal) {
+        memset(pal, 0, 256 * sizeof *pal);
+        for (int i = 0; i < nc; i++) { pal[i].r = u[32 + i*3]; pal[i].g = u[33 + i*3]; pal[i].b = u[34 + i*3]; }
+    }
+    if (npix) *npix = (size_t)w * h;
+    return u + po;
 }
 
 /* Pixelmap files are stack based: OLD_PIXELMAP pushes a map, PIXELS fills the top one,

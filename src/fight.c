@@ -61,7 +61,8 @@ int fighter_info_load(FighterInfo *fi, const uint8_t *src, size_t n)
     size_t usz;
     uint8_t *d = cmp_decode(src, n, &usz);
     if (!d || usz < 0x98) { free(d); return 0; }
-    for (size_t i = 0; i < usz; i++) d[i] = (uint8_t)(d[i] - 1);
+    if (!cmp_dos_bias)                      /* DOS: a kicsomagoló már levonta (assets.c, cmp_dos_bias) */
+        for (size_t i = 0; i < usz; i++) d[i] = (uint8_t)(d[i] - 1);
     memcpy(fi->name, d, 15); memcpy(fi->arena, d + 16, 15);
     int32_t fd; memcpy(&fd, d + 0x4c, 4);
     fi->fall_depth = (float)fd / 65536.0f;

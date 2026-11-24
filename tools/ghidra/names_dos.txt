@@ -1,0 +1,47 @@
+# A DOS-os FIGHT.EXE ismert címei (lapos kép, bázis 0x10000): "cím név". Az ExportDos.java a munkamappa names.txt-jéből
+# olvassa (másold oda: decomp/names.txt). A nevek a visszafejtés állása szerint bővülnek.
+# --- futtatókörnyezet / fájlkezelés
+34c9a __CHK
+3e1b8 sprintf_
+3cb3b file_open
+3cdb8 file_close
+3cefa file_read
+3d25b mem_alloc
+3d2c0 mem_free
+3bf19 rand_
+# --- tömörítés, képek
+111fa cmp_unpack
+137bd cmp_load
+136b0 file_size
+13a48 blit_key0
+13a81 clear_rect
+# --- HUD (fsupport.c)
+13d79 bout_load
+13dc8 bout_free
+13f01 draw_panel
+15eba draw_timer_digits
+15fe1 draw_round_number
+1615f draw_message
+16480 draw_clock
+16543 draw_combo
+# --- CD-zene
+33690 cd_play_track
+3378c cd_check_repeat
+3389b music_play
+338ee music_stop
+3322c cd_stop
+33404 cd_is_playing
+# --- globális változók
+b8484 g_screen
+b82a0 g_view
+a437c g_panel_img
+a4388 g_bout_img
+9839e g_fighter_p1
+983a2 g_fighter_p2
+983da g_arena
+b88dc g_cd_track
+a445c g_fe_state
+93966 g_round_secs_fx
+93ac8 g_materials_init
+95b70 g_materials_n
+93983 g_cd_drive_letter

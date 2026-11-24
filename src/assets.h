@@ -36,6 +36,9 @@ uint8_t *cmp_decode(const uint8_t *src, size_t src_size, size_t *out_size);
 typedef struct { uint8_t r, g, b; } Rgb;
 /* Reads a BRender RGBX_888 256x1 pixelmap (bgrounds/picpN.cmp). */
 int pal_load_pixelmap(const uint8_t *src, size_t size, Rgb pal[256]);
+/* DOS: kicsomagolt teljes képernyős kép (32 bájt fejléc + 768 bájt paletta + pixelek) szétbontása. */
+const uint8_t *dos_pic_split(const uint8_t *unpacked, size_t usz, Rgb pal[256], size_t *npix);
+extern int cmp_dos_bias;   /* DOS: a kicsomagolt bájtok - 1 (pac_open_dir kapcsolja be) */
 
 /* ---------- BRender pixelmaps (.pix) ---------- */
 typedef struct {

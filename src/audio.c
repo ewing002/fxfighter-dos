@@ -8,6 +8,8 @@
  */
 #define DR_MP3_IMPLEMENTATION
 #include "dr_mp3.h"
+/* DOS-os CD: a sávok Ogg Vorbisban (trackNN.ogg); libvorbisfile (MSYS2: mingw-w64-x86_64-libvorbis, Linux: libvorbis-dev) */
+#include <vorbis/vorbisfile.h>
 #include "audio.h"
 #include <SDL.h>
 #include <stdio.h>
@@ -149,6 +151,8 @@ static void voice_start(Voice *vc, const Sample *s)
 }
 static SDL_AudioDeviceID g_dev;
 static drmp3 g_mp3;
+static OggVorbis_File g_ogg;
+static int   g_mogg;                              /* a nyitott zene Ogg Vorbis (különben MP3) */
 static int   g_mopen, g_track = -1, g_music_on = 1, g_sfx_on = 1;
 static float g_mvol = 0.6f, g_svol = 0.9f;
 static char  g_dir[1024];
@@ -167,6 +171,17 @@ static void SDLCALL audio_cb(void *ud, Uint8 *stream, int len)
     if (g_mopen && g_music_on) {
         int done = 0;
         while (done < frames) {
+            if (g_mogg) {                         /* Ogg Vorbis: 16 bites előjeles kis-endián, sztereó */
+                int bs, want = (frames - done) * 4;
+                long got = ov_read(&g_ogg, (char *)(out + done * 2), want, 0, 2, 1, &bs);
+                if (got <= 0) {                   /* a CD-lejátszó automatikus ismétlése */
+                    if (ov_pcm_seek(&g_ogg, 0) != 0) break;
+                    got = ov_read(&g_ogg, (char *)(out + done * 2), want, 0, 2, 1, &bs);
+                    if (got <= 0) break;
+                }
+                done += (int)(got / 4);
+                continue;
+            }
             drmp3_uint64 got = drmp3_read_pcm_frames_s16(&g_mp3, (drmp3_uint64)(frames - done), out + done * 2);
             if (got == 0) {                       /* loop like the CD player's auto repeat */
                 if (!drmp3_seek_to_pcm_frame(&g_mp3, 0)) break;
@@ -258,6 +273,15 @@ void sfx_play(int bank, int index)
     SDL_UnlockAudioDevice(g_dev);
 }
 
+void sfx_stop_all(void)
+{
+    if (!g_dev) return;
+    SDL_LockAudioDevice(g_dev);
+    for (int v = 0; v <= VOICES; v++) g_voice[v].s = NULL;
+    g_speech_n = 0;
+    SDL_UnlockAudioDevice(g_dev);
+}
+
 static int file_exists(const char *p) { FILE *f = fopen(p, "rb"); if (f) fclose(f); return f != NULL; }
 
 int audio_init(const Pac *pac, const char *const *dirs, int ndirs)
@@ -269,10 +293,12 @@ int audio_init(const Pac *pac, const char *const *dirs, int ndirs)
         if (!dirs[i]) continue;
         char p[1100];
         snprintf(p, sizeof p, "%strack03.mp3", dirs[i]);
-        if (file_exists(p)) { snprintf(g_dir, sizeof g_dir, "%s", dirs[i]); break; }
+        int ok = file_exists(p);
+        snprintf(p, sizeof p, "%strack03.ogg", dirs[i]);
+        if (ok || file_exists(p)) { snprintf(g_dir, sizeof g_dir, "%s", dirs[i]); break; }
     }
     if (g_dir[0]) printf("music: using %s\n", g_dir);
-    else printf("music: no music/trackNN.mp3 found (optional)\n");
+    else printf("music: no music/trackNN.ogg or .mp3 found (optional)\n");
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) { printf("audio: %s\n", SDL_GetError()); return 0; }
     SDL_AudioSpec want, have;
     memset(&want, 0, sizeof want);
@@ -284,26 +310,63 @@ int audio_init(const Pac *pac, const char *const *dirs, int ndirs)
     return 1;
 }
 
+static void music_close(void)
+{
+    if (!g_mopen) return;
+    if (g_mogg) ov_clear(&g_ogg); else drmp3_uninit(&g_mp3);
+    g_mopen = g_mogg = 0;
+}
+
 void music_play(int track)
 {
     if (!g_dev || !g_dir[0] || track == g_track) return;
     char p[1100];
-    snprintf(p, sizeof p, "%strack%02d.mp3", g_dir, track);
     SDL_LockAudioDevice(g_dev);
-    if (g_mopen) { drmp3_uninit(&g_mp3); g_mopen = 0; }
+    music_close();
     g_track = track;
-    if (drmp3_init_file(&g_mp3, p, NULL)) {
-        if (g_mp3.sampleRate != 44100 || g_mp3.channels != 2) drmp3_uninit(&g_mp3);   /* CD rips: 44.1k stereo */
-        else g_mopen = 1;
+    snprintf(p, sizeof p, "%strack%02d.ogg", g_dir, track);
+    if (file_exists(p) && ov_fopen(p, &g_ogg) == 0) {
+        vorbis_info *vi = ov_info(&g_ogg, -1);
+        if (vi && vi->rate == 44100 && vi->channels == 2) g_mopen = g_mogg = 1;   /* CD rips: 44.1k stereo */
+        else ov_clear(&g_ogg);
+    } else {
+        snprintf(p, sizeof p, "%strack%02d.mp3", g_dir, track);
+        if (drmp3_init_file(&g_mp3, p, NULL)) {
+            if (g_mp3.sampleRate != 44100 || g_mp3.channels != 2) drmp3_uninit(&g_mp3);   /* CD rips: 44.1k stereo */
+            else g_mopen = 1;
+        }
     }
     SDL_UnlockAudioDevice(g_dev);
+    if (getenv("FX_AUTOTEST")) printf("music: track %d %s\n", track, g_mopen ? (g_mogg ? "(ogg)" : "(mp3)") : "(missing)");
+}
+
+/* teszt: a nyitott zene dekódolása a hangkártya nélkül (FX_MUSICTEST), visszaadja a kapott mintapárok számát */
+long music_test_decode(int track, long frames)
+{
+    char p[1100];
+    if (!g_dir[0]) return -1;
+    snprintf(p, sizeof p, "%strack%02d.ogg", g_dir, track);
+    OggVorbis_File vf;
+    if (ov_fopen(p, &vf) != 0) return -2;
+    static int16_t buf[8192];
+    long got = 0;
+    while (got < frames) {
+        int bs; long n = ov_read(&vf, (char *)buf, sizeof buf, 0, 2, 1, &bs);
+        if (n <= 0) break;
+        got += n / 4;
+    }
+    vorbis_info *vi = ov_info(&vf, -1);
+    printf("music test: track %d, %ld Hz, %d ch, %.1f s, decoded %ld frames\n", track, vi ? vi->rate : 0,
+           vi ? vi->channels : 0, ov_time_total(&vf, -1), got);
+    ov_clear(&vf);
+    return got;
 }
 
 void music_stop(void)
 {
     if (!g_dev) return;
     SDL_LockAudioDevice(g_dev);
-    if (g_mopen) { drmp3_uninit(&g_mp3); g_mopen = 0; }
+    music_close();
     g_track = -1;
     SDL_UnlockAudioDevice(g_dev);
 }
@@ -328,7 +391,7 @@ void audio_shutdown(void)
     if (!g_dev) return;
     SDL_CloseAudioDevice(g_dev);
     g_dev = 0;
-    if (g_mopen) { drmp3_uninit(&g_mp3); g_mopen = 0; }
+    music_close();
     for (int i = 0; i < g_nsamples; i++) free(g_samples[i].pcm);
     g_nsamples = 0;
 }

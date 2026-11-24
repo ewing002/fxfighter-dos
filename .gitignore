@@ -16,3 +16,6 @@ fs.exe
 *.clt
 *.CLT
 video/
+
+# Python
+__pycache__/

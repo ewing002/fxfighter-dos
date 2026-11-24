@@ -1,0 +1,1766 @@
+/*
+ * FX Fighter (DOS) - a DOS-os menük (lásd dosfe.h). A kód a DOS-os FIGHT.EXE függvényeit követi (lapos kép, bázis
+ * 0x10000; a címek a megjegyzésekben). Időegység: PIT-órajel (1 193 180 Hz), mint az eredeti 0x34c5f órája.
+ */
+#include <SDL.h>
+#include <SDL_opengl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include "dosfe.h"
+#include "audio.h"
+#include "fight.h"
+
+#define SCR_W 320
+#define SCR_H 200
+#define SCR_N (SCR_W * SCR_H)
+#define PIT_HZ 1193180u
+#define PIT_SEC 0x123333u                   /* az eredeti "1 másodperc" állandója */
+
+static DosFeHost H;
+
+/* ------------------------------------------------------------------ */
+/*  Képernyő: egy rajzpuffer, amit a 0x16e48 (BRender double buffer,    */
+/*  eszközfüggvény 0x653c0) a képernyőre MÁSOL; a puffer tartalma       */
+/*  megmarad a képkockák között. Paletta: a VGA DAC.                    */
+/* ------------------------------------------------------------------ */
+static uint8_t  g_screen[SCR_N];            /* 0xb8484: a rajzpuffer */
+static uint8_t  g_front[SCR_N];             /* ami a képernyőn van (az utolsó kimásolt kép) */
+static uint8_t *g_work;                     /* 0xa4378: munkapuffer (képek, elmentett képernyő) */
+#define WORK_SIZE 0x100000
+static uint8_t  g_palbuf[768];              /* 0xa4468: a paletta árnyékmásolata (R, G, B) */
+static uint8_t  g_dac[256][3];              /* a kijelzett paletta (0x59618 állítja) */
+static GLuint   g_tex;
+static int      g_quit;
+
+/* ---- teszt-üzemmód: virtuális idő, forgatókönyv szerinti bemenet, kép mentése ---- */
+static int      g_test, g_test_frames, g_test_limit;
+static uint32_t g_vtime;
+static unsigned g_script_in[2];
+static int      g_script_esc;
+
+int dosfe_testing(void) { return g_test; }
+
+static uint32_t fe_time(void)               /* 0x34c5f */
+{
+    if (g_test) return g_vtime;
+    Uint64 c = SDL_GetPerformanceCounter(), f = SDL_GetPerformanceFrequency();
+    return (uint32_t)((c / f) * PIT_HZ + (c % f) * PIT_HZ / f);
+}
+
+/* billentyűzet: PC scan kód szerinti állapot (0x3c438: bit 0 = lenyomva, 0x10 = lenyomták az utolsó lekérdezés óta) */
+static uint8_t g_keys[256];
+
+static void pump(void)
+{
+    SDL_Event e;
+    while (SDL_PollEvent(&e)) {
+        if (e.type == SDL_QUIT) g_quit = 1;
+        else if ((e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) && H.scan) {
+            int sc = H.scan(e.key.keysym.scancode) & 0xff;
+            if (e.type == SDL_KEYDOWN) { if (!e.key.repeat) g_keys[sc] |= 0x11; }
+            else g_keys[sc] &= (uint8_t)~1;
+        }
+        if (H.event) H.event(&e);
+    }
+}
+
+static int key_hit(int sc)                  /* 0x3c438(sc, 0, 0x10) */
+{
+    if (g_test && sc == 1) { int r = g_script_esc; g_script_esc = 0; return r; }
+    int r = (g_keys[sc] & 0x11) == 0x11;
+    g_keys[sc] &= (uint8_t)~0x10;
+    return r;
+}
+
+static void test_script(void)
+{
+    g_script_in[0] = g_script_in[1] = 0;
+    const char *s = getenv("FX_DOSFE_INPUT");
+    for (const char *p = s; p && *p; ) {
+        while (*p == ' ') p++;
+        int t = atoi(p);
+        const char *c = strchr(p, ':');
+        if (!c) break;
+        c++;
+        size_t len = strcspn(c, " ");
+        if (g_test_frames >= t && g_test_frames < t + 3) {
+            static const struct { const char *k; unsigned b; } K[] = {
+                { "UP", IN_UP }, { "DOWN", IN_DOWN }, { "LEFT", IN_BACK }, { "RIGHT", IN_FWD },
+                { "PUNCH", IN_PUNCH }, { "KICK", IN_KICK } };
+            int pl = len > 2 && c[0] == 'P' && (c[1] == '1' || c[1] == '2') ? c[1] - '1' : -1;
+            if (pl >= 0) {
+                for (size_t k = 0; k < sizeof K / sizeof *K; k++)
+                    if (strlen(K[k].k) == len - 2 && !strncmp(c + 2, K[k].k, len - 2)) {
+                        unsigned b = K[k].b;         /* P2: a bal gomb az "előre" (lásd menu_key) */
+                        if (pl == 1 && (b == IN_BACK || b == IN_FWD)) b ^= IN_BACK | IN_FWD;
+                        g_script_in[pl] |= b;
+                    }
+            } else if (len == 3 && !strncmp(c, "ESC", 3) && g_test_frames == t) g_script_esc = 1;
+        }
+        p = c + len;
+    }
+}
+
+static void test_dump(void)
+{
+    const char *path = getenv("FX_DOSFE_SHOT");
+    const uint8_t *pg = g_front;                     /* az utoljára kitett kép */
+    FILE *f = fopen(path, "wb");
+    if (f) {
+        fprintf(f, "P6\n%d %d\n255\n", SCR_W, SCR_H);
+        for (int i = 0; i < SCR_N; i++) fwrite(g_dac[pg[i]], 1, 3, f);
+        fclose(f);
+    }
+    printf("dosfe: frame %d -> %s\n", g_test_frames, path);
+    fflush(stdout);
+    exit(0);
+}
+
+/* egy lap kirakása a mostani palettával */
+static void show(const uint8_t *pg)
+{
+    if (g_test) {
+        g_vtime += PIT_HZ / 70;                     /* VGA: 70 képkocka másodpercenként */
+        g_test_frames++;
+        test_script();
+        if (g_test_frames >= g_test_limit) test_dump();
+        return;
+    }
+    pump();
+    static uint8_t rgba[SCR_N * 4];
+    for (int i = 0; i < SCR_N; i++) {
+        const uint8_t *c = g_dac[pg[i]];
+        rgba[i * 4] = c[0]; rgba[i * 4 + 1] = c[1]; rgba[i * 4 + 2] = c[2]; rgba[i * 4 + 3] = 255;
+    }
+    int w, h;
+    SDL_GL_GetDrawableSize(H.win, &w, &h);
+    float sc = (float)h / 480.0f;
+    if (640.0f * sc > (float)w) sc = (float)w / 640.0f;
+    float vw = 640.0f * sc, vh = 480.0f * sc, ox = ((float)w - vw) * 0.5f, oy = ((float)h - vh) * 0.5f;
+    glViewport(0, 0, w, h);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glOrtho(0, w, h, 0, -1, 1);
+    glMatrixMode(GL_MODELVIEW);  glPushMatrix(); glLoadIdentity();
+    glDisable(GL_DEPTH_TEST); glDisable(GL_LIGHTING); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
+    if (!g_tex) glGenTextures(1, &g_tex);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, g_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
+    /* 320x200 nem kettő hatványa: 512x256-os textúra bal felső sarkába kerül */
+    static uint8_t pad[512 * 256 * 4];
+    for (int y = 0; y < SCR_H; y++) memcpy(pad + (size_t)y * 512 * 4, rgba + (size_t)y * SCR_W * 4, SCR_W * 4);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 512, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, pad);
+    float u1 = (float)SCR_W / 512.0f, v1 = (float)SCR_H / 256.0f;
+    glColor4f(1, 1, 1, 1);
+    glBegin(GL_QUADS);
+    glTexCoord2f(0, 0);   glVertex2f(ox, oy);
+    glTexCoord2f(u1, 0);  glVertex2f(ox + vw, oy);
+    glTexCoord2f(u1, v1); glVertex2f(ox + vw, oy + vh);
+    glTexCoord2f(0, v1);  glVertex2f(ox, oy + vh);
+    glEnd();
+    glDisable(GL_TEXTURE_2D);
+    glEnable(GL_DEPTH_TEST);
+    glPopMatrix(); glMatrixMode(GL_PROJECTION); glPopMatrix(); glMatrixMode(GL_MODELVIEW);
+    SDL_GL_SwapWindow(H.win);
+}
+
+static void flip(void)                      /* 0x16e48: a rajzpuffer kimásolása a képernyőre */
+{
+    memcpy(g_front, g_screen, SCR_N);
+    show(g_front);
+}
+
+static void vsync(void) { show(g_front); }  /* 0x13a3e: visszafutás-várás; a kint lévő kép az új palettával látszik */
+
+static int any_key(void)                    /* 0x1b999: bármelyik billentyű */
+{
+    if (g_test) { int r = g_script_esc; g_script_esc = 0; return r; }
+    int hit = 0;
+    for (int sc = 1; sc < 256; sc++)
+        if ((g_keys[sc] & 0x11) == 0x11) { hit = sc; g_keys[sc] &= (uint8_t)~0x10; }
+    return hit;
+}
+
+static void cls(void) { memset(g_screen, 0, SCR_N); }
+
+static void wait_until(uint32_t t)          /* "do { now = time(); } while (now < t)" */
+{
+    if (g_test) { if ((int32_t)(t - g_vtime) > 0) g_vtime = t; return; }
+    while (!g_quit && (int32_t)(t - fe_time()) > 0) { pump(); SDL_Delay(1); }
+}
+
+/* ---- paletta ---- */
+static void dac_set(int i, unsigned rgb)    /* 0x59618 */
+{
+    g_dac[i & 255][0] = (uint8_t)(rgb >> 16); g_dac[i & 255][1] = (uint8_t)(rgb >> 8); g_dac[i & 255][2] = (uint8_t)rgb;
+}
+static void pal_from(const uint8_t *img, int n) { memcpy(g_palbuf, img + 0x20, (size_t)n * 3); }        /* 0x1d19a */
+static void pal_apply(void) { for (int i = 0; i < 256; i++) memcpy(g_dac[i], g_palbuf + i * 3, 3); }    /* 0x1d11c */
+static void pal_black(void) { for (int i = 1; i < 256; i++) dac_set(i, 0); }                            /* 0x1d1ef */
+static void pal_flash(const uint8_t *img, int a, int b, int add)                                        /* 0x1d233 */
+{
+    for (int i = a; i <= b; i++)
+        for (int c = 0; c < 3; c++) { int v = add + img[0x20 + i * 3 + c]; g_palbuf[i * 3 + c] = (uint8_t)(v < 0x100 ? v : 0xff); }
+}
+static void pal_fade(const uint8_t *img, int a, int b, int level)                                       /* 0x1d33b */
+{
+    for (int i = a; i <= b; i++)
+        for (int c = 0; c < 3; c++) g_palbuf[i * 3 + c] = (uint8_t)((img[0x20 + i * 3 + c] * level) / 256);
+}
+
+/* ---- képek ---- */
+/* 0x138fa: egy .cmp kicsomagolása a megadott helyre (legfeljebb max bájt) */
+static int load_into(uint8_t *dst, size_t max, const char *name)
+{
+    size_t sz, usz;
+    const uint8_t *d = pac_get(H.pac, name, &sz);
+    uint8_t *u = d ? cmp_decode(d, sz, &usz) : NULL;
+    if (!u) { fprintf(stderr, "dosfe: missing %s\n", name); memset(dst, 0, max); return 0; }
+    memcpy(dst, u, usz < max ? usz : max);
+    free(u);
+    return 1;
+}
+static uint8_t *load_cmp(const char *name)  /* 0x137bd */
+{
+    size_t sz, usz;
+    const uint8_t *d = pac_get(H.pac, name, &sz);
+    return d ? cmp_decode(d, sz, &usz) : NULL;
+}
+
+/* 0x13b23 + 0x17ee5: egy kép darabja a képernyőre, a 0 átlátszó; xdir = -1: vízszintesen tükrözve,
+ * ystep < 1 (az eredetiben -320): függőlegesen tükrözve. A vágás az eredeti szerint. */
+static void piece(int x, int y, const uint8_t *src, int w, int stride, int h, int xdir, int ystep)
+{
+    int ow = w, oh = h;
+    if (y < 0) { h += y; if (h <= 0) return; src -= y * 320; y = 0; }
+    if (y + h > 200) { h = 200 - y; if (h <= 0) return; }
+    if (x < 0) { w += x; if (w <= 0) return; src -= x; x = 0; }
+    if (x + w > 320) { w = 320 - x; if (w <= 0) return; }
+    uint8_t *dst = g_screen + y * 320 + x;
+    int adv = stride - w;
+    if ((int16_t)xdir < 1) { src += ow - 1; adv += w * 2; }
+    if ((int16_t)ystep < 1) { adv -= 0x280; src += (uint16_t)((oh - 1) * stride); }
+    do {
+        int n = w;
+        do { uint8_t c = *src; src += xdir; if (c) *dst = c; dst++; } while (--n);
+        dst += 320 - w;
+        src += adv;
+    } while (--h);
+}
+
+/* 0x13a48: kép a képernyőpuffer egy pontjára, a 0 átlátszó */
+static void blit0(uint8_t *dst, const uint8_t *src, int w, int stride, int h)
+{
+    for (; h > 0; h--, dst += 320, src += stride)
+        for (int i = 0; i < w; i++) if (src[i]) dst[i] = src[i];
+}
+static void clear_rect(uint8_t *dst, int w, int h)         /* 0x13a81 */
+{
+    for (; h > 0; h--, dst += 320) memset(dst, 0, (size_t)w);
+}
+/* 0x34d64 (BrPixelmapRectangleCopy): átlátszóság nélküli másolás a képernyőre, vágással */
+static void rect_copy(int x, int y, const uint8_t *src, int w, int h)
+{
+    for (int r = 0; r < h; r++) {
+        int yy = y + r;
+        if (yy < 0 || yy >= SCR_H) continue;
+        int x0 = x < 0 ? -x : 0, x1 = x + w > SCR_W ? SCR_W - x : w;
+        if (x1 > x0) memcpy(g_screen + yy * 320 + x + x0, src + r * w + x0, (size_t)(x1 - x0));
+    }
+}
+
+/* ---- szöveg (0x1f42a, 0x1f576): a betűk a képernyők sprite-lapjának elején vannak (320 széles lap, 14 magas
+ * betűk); a 0x96990 betűkészlet-leíró táblái: a jel helye a lapon és a szélessége, a 0x20..0x60 jelekre ---- */
+static const int16_t FONT_OFS[65] = {
+    4784,4736,0,0,0,0,0,0,0,0,4768,0,0,4750,0,0,4576,4592,4608,4624,4639,4655,4671,4687,4703,4719,4736,0,0,0,0,0,0,
+    0,16,32,48,64,80,96,112,128,144,159,175,190,207,223,239,255,271,287,303,4480,4496,4511,4528,4544,4560,0,0,0,0,0,0 };
+static const int16_t FONT_W[65] = {
+    13,12,13,13,13,13,13,13,13,13,13,13,13,16,13,13,13,13,13,13,14,13,13,13,13,13,12,13,13,13,13,13,13,
+    13,13,13,13,13,13,13,13,13,13,13,13,16,13,13,13,14,13,13,13,13,13,16,13,13,13,13,13,13,13,13,0 };
+static const uint8_t *g_font;               /* 0x96990[0]: a betűlap */
+
+static int text_width(const char *s)
+{
+    int w = 0;
+    if (!g_font) return 0;
+    for (; *s; s++) { unsigned c = (uint8_t)*s; if (c >= 0x20 && c <= 0x60) w += FONT_W[c - 0x20]; }
+    return w;
+}
+
+/* colour: a betű színeihez adott érték 8-as lépésekben (0x13aa8: a nem 0 pixel + 8 * colour) */
+static void text_draw(int x, int y, const char *s, int colour)
+{
+    if (!g_font) return;
+    for (; *s; s++) {
+        unsigned c = (uint8_t)*s;
+        if (c < 0x20 || c > 0x60) continue;
+        int w = FONT_W[c - 0x20];
+        const uint8_t *src = g_font + FONT_OFS[c - 0x20];
+        for (int r = 0; r < 14; r++) {
+            int yy = y + r;
+            if (yy < 0 || yy >= SCR_H) continue;
+            for (int i = 0; i < w; i++) {
+                int xx = x + i;
+                uint8_t v = src[r * 320 + i];
+                if (v && xx >= 0 && xx < SCR_W) g_screen[yy * 320 + xx] = (uint8_t)(v + 8 * colour);
+            }
+        }
+        x += w;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Videók: BRPP 1-es verzió, 8 bites 'BVID' folyam (0x33dd2..0x349e0)  */
+/*  Darabok (0x346cf): PAL8 paletta; RLEF/RLED futáshossz (0x3469c);    */
+/*  AVCF/ALCD 2x2-es blokkok 256 elemű kódkönyvből (0x34621, 0x34593)   */
+/* ------------------------------------------------------------------ */
+typedef struct {
+    uint8_t *file; size_t size, start, pos;
+    int w, h, idx;
+    uint8_t *pix;                           /* w * h, megmarad a képkockák között (delta) */
+} Vid8;
+
+static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+
+static void vid_close(Vid8 *v) { free(v->file); free(v->pix); memset(v, 0, sizeof *v); }
+
+/* name: "fight/video/xxx.brp" a játék gyökeréhez képest (a videók nincsenek a betöltött adatok között) */
+static int vid_open(Vid8 *v, const char *name)
+{
+    vid_close(v);
+    char path[1200], up[256];
+    FILE *f = NULL;
+    snprintf(path, sizeof path, "%s%s", H.root ? H.root : "", name);
+    f = fopen(path, "rb");
+    if (!f) {                               /* kis- és nagybetűérzékeny fájlrendszer: FIGHT/VIDEO/XXX.BRP */
+        size_t i = 0;
+        for (; name[i] && i + 1 < sizeof up; i++) up[i] = (char)(name[i] >= 'a' && name[i] <= 'z' ? name[i] - 32 : name[i]);
+        up[i] = 0;
+        snprintf(path, sizeof path, "%s%s", H.root ? H.root : "", up);
+        f = fopen(path, "rb");
+    }
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n < 32) { fclose(f); return 0; }
+    v->file = malloc((size_t)n);
+    v->size = (size_t)n;
+    if (!v->file || fread(v->file, 1, v->size, f) != v->size || memcmp(v->file, "BRPP", 4)) { fclose(f); vid_close(v); return 0; }
+    fclose(f);
+    uint32_t ns = rd32(v->file + 4);
+    size_t p = 12;
+    v->idx = -1;
+    for (uint32_t i = 0; i < ns && i < 16 && p + 20 <= v->size; i++) {
+        const uint8_t *e = v->file + p;
+        uint32_t ex = rd32(e + 16);
+        if (!memcmp(e, "BVID", 4) && ex >= 16 && p + 36 <= v->size && rd32(e + 32) == 8) {
+            v->idx = (int)rd32(e + 4);
+            v->w = (int)rd32(e + 24); v->h = (int)rd32(e + 28);
+        }
+        p += 20 + ex;
+    }
+    if (v->idx < 0 || v->w <= 0 || v->h <= 0 || v->w > 640 || v->h > 480) { vid_close(v); return 0; }
+    v->start = v->pos = p;
+    v->pix = calloc((size_t)v->w, (size_t)v->h);
+    return v->pix != NULL;
+}
+
+static void vid_rewind(Vid8 *v) { v->pos = v->start; }
+
+/* a következő képkocka; palbase: ennyivel tolódnak a színindexek (a választókban 0x80 / 0xc0).
+ * 1 = kész egy képkocka, 0 = vége a folyamnak */
+static int vid_frame(Vid8 *v, int palbase)
+{
+    if (!v->file) return 0;
+    while (v->pos + 12 <= v->size) {
+        uint32_t st = rd32(v->file + v->pos), sz = rd32(v->file + v->pos + 8);
+        const uint8_t *c = v->file + v->pos + 12;
+        if (st == 0xffffffffu || v->pos + 12 + sz > v->size) break;
+        v->pos += 12 + sz;
+        if ((int)st != v->idx || sz < 4) continue;
+        size_t n = (size_t)v->w * v->h;
+        if (!memcmp(c, "PAL8", 4)) {
+            int first = c[4] | c[5] << 8, cnt = c[6] | c[7] << 8;
+            for (int i = 0; i < cnt && 8 + (size_t)i * 3 + 3 <= sz; i++) {
+                const uint8_t *q = c + 8 + i * 3;
+                dac_set(first + palbase + i, (unsigned)q[0] << 16 | (unsigned)q[1] << 8 | q[2]);
+            }
+            continue;
+        }
+        if (!memcmp(c, "RLEF", 4) || !memcmp(c, "RLED", 4)) {
+            const uint8_t *q = c + 4, *e = c + sz;
+            size_t o = 0;
+            while (o < n && q + 2 <= e) {
+                unsigned cnt = q[0], val = q[1];
+                q += 2;
+                if (!cnt) { o += val; continue; }                   /* kihagyás: az előző kép marad */
+                for (; cnt && o < n; cnt--) v->pix[o++] = (uint8_t)(val + palbase);
+            }
+            return 1;
+        }
+        if (!memcmp(c, "AVCF", 4) || !memcmp(c, "ALCD", 4)) {
+            int delta = c[1] == 'L', bw = v->w / 2, bh = v->h / 2;
+            if (sz < 0x404) return 1;
+            const uint8_t *book = c + 4, *mask = c + 0x404, *e = c + sz;
+            const uint8_t *ix = delta ? mask + ((v->w * v->h + 0x1f) >> 5) : mask;
+            unsigned bits = 0, nb = 0;
+            for (int by = 0; by < bh; by++)
+                for (int bx = 0; bx < bw; bx++) {
+                    if (delta) {
+                        if (!nb) { if (mask >= e) return 1; bits = *mask++; nb = 8; }
+                        int set = bits & 0x80;
+                        bits <<= 1; nb--;
+                        if (!set) continue;
+                    }
+                    if (ix >= e) return 1;
+                    const uint8_t *b = book + (size_t)*ix++ * 4;
+                    uint8_t *d = v->pix + (size_t)(by * 2) * v->w + bx * 2;
+                    d[0] = (uint8_t)(b[0] + palbase); d[1] = (uint8_t)(b[1] + palbase);
+                    d[v->w] = (uint8_t)(b[2] + palbase); d[v->w + 1] = (uint8_t)(b[3] + palbase);
+                }
+            return 1;
+        }
+        return 1;                           /* ismeretlen darab: az eredeti is képkockának veszi */
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Bemenet a menükben                                                  */
+/* ------------------------------------------------------------------ */
+static unsigned g_deb[2];                   /* 0xa4788: az ütés/rúgás éldetektora */
+
+static unsigned raw_input(int p)
+{
+    if (g_test) return g_script_in[p];
+    return H.input ? H.input(p) : 0;
+}
+
+/* 0x201e8 (0x12adc + 0x1ffda + 0x20114): a két játékos bemenetéből egy menükód:
+ * fel 0xc8, le 0xd0, bal 0xcb, jobb 0xcd, ütés vagy rúgás 0x39 (a kódok VAGY-olódnak, mint az eredetiben) */
+static uint8_t menu_key(void)
+{
+    uint8_t k = 0;
+    for (int p = 0; p < 2; p++) {
+        unsigned in = raw_input(p);
+        for (unsigned b = 0x10; b <= 0x20; b <<= 1) {
+            if (!(in & b)) g_deb[p] &= ~b;
+            else if (!(g_deb[p] & b)) g_deb[p] |= b;
+            else in ^= b;                       /* nyomva tartva nem ismétlődik */
+        }
+        if (in & 8) k |= 0xc8;
+        if (in & 4) k |= 0xd0;
+        if (in & 2) k |= p == 0 ? 0xcb : 0xcd;
+        if (in & 1) k |= p == 0 ? 0xcd : 0xcb;
+        if (in & 0x30) k |= 0x39;
+    }
+    return k;
+}
+
+/* a képkockák közti lépés (0x982f2 / 0x982f6): az eltelt idő a játéksebesség egységében (alapból 24800 = 48 Hz) */
+static int g_acc, g_step = 1;
+static int g_unit = 24800;                  /* 0x95bc7 = 0x95baf[sebesség]: 24800, 20800, 17500, 15500 (a beállított játéksebesség) */
+
+static void frame_step(uint32_t t0)
+{
+    g_acc += (int)(fe_time() - t0);
+    g_step = g_acc / g_unit;
+    if (g_step < 1) g_step = 1;
+    g_acc -= g_step * g_unit;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Állapot (0xa445c) és a meccsek adatai                               */
+/* ------------------------------------------------------------------ */
+static int g_state = 9;                     /* 0xa445c */
+static int g_fighter[2] = { 1, 4 };         /* 0x9839e, 0x983a2 */
+static int g_humans;                        /* 0xa4464: bit 0 = P1 ember, bit 1 = P2 ember */
+static int g_phase;                         /* a futó mód lépése a meccsek között (a port állapotgépe) */
+static int g_demo_p1 = 0xff;                /* 0x1d915 local_24: a bemutató harcok P1-e körbejár */
+static uint8_t g_ladder[9];                 /* 0xb84c0: az 1 játékos mód ellenfelei */
+static int g_lad_pos;                       /* 0x9a180 */
+static unsigned g_beaten;                   /* 0x967f0: a legyőzött (és a saját) harcosok bitjei */
+static int g_lad_wins;                      /* 0x96879 */
+static int g_credits[2] = { 4, 4 };         /* 0x9a1de: ennyiszer folytathat a játékos az egy játékos módban */
+
+/* ------------------------------------------------------------------ */
+/*  Teljes képernyős videó (0x1bdec)                                    */
+/* ------------------------------------------------------------------ */
+static int g_vid_sfx;                       /* 0x9707b: a következő videó elején szóljon az 1-es bank 1-es hangja */
+
+/* loop: a végén elölről; skippable: gombnyomásra megszakad, de csak min_secs másodperc után.
+ * Visszaad: 0 = végigment, 1 = megszakították vagy nincs meg a fájl */
+static int play_video(const char *name, int loop, int skippable, int min_secs)
+{
+    Vid8 v = { 0 };
+    if (getenv("FX_NOVIDEO") || !vid_open(&v, name)) { g_vid_sfx = 0; return 1; }
+    uint32_t t_next = fe_time(), t_min = t_next + (uint32_t)min_secs * PIT_SEC;
+    int res = 0;
+    if (g_vid_sfx) sfx_play(1, 1);
+    g_vid_sfx = 0;
+    while (!res && !g_quit) {
+        while (!vid_frame(&v, 0)) {
+            if (!loop) { res = 1; break; }
+            vid_rewind(&v);
+        }
+        rect_copy((320 - v.w) / 2, (200 - v.h) / 2, v.pix, v.w, v.h);
+        flip();
+        wait_until(t_next);
+        uint32_t now = fe_time();
+        t_next += 0x1369d;                  /* 15 képkocka másodpercenként */
+        if (skippable && (any_key() || raw_input(0) || raw_input(1)) && (int32_t)(now - t_min) > 0) {
+            g_deb[0] = g_deb[1] = 0;
+            res = 2;
+        }
+    }
+    vid_close(&v);
+    cls(); flip();
+    return res > 1;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Harcosválasztók (0x241ef egy játékos, 0x24b22 két játékos)           */
+/*  Kép: front/select1p.cmp / select2p.cmp, 320x400: felül a háttér,    */
+/*  a 168. sortól a nyolc arckép (40 px széles), alul betűk, keretek,   */
+/*  az ablak ajtaja. Az ablakban a harcos videója megy (f%d.brp).       */
+/* ------------------------------------------------------------------ */
+typedef struct {
+    uint8_t  pending;                       /* 0x97d61: melyik harcos videója jön, ha a mostani véget ér (0 = marad) */
+    int16_t  cur, target;                   /* 0x97d63, 0x97d67: az arcképsor eltolása és a célja */
+    uint8_t  door;                          /* 0x97d6b: az ajtó állapota (1..6) */
+    int16_t  doorw;                         /* 0x97d6d: az ajtószárny szélessége: 6 nyitva, 0x30 zárva */
+    uint8_t  ok;                            /* 0x97d42: választott */
+    uint8_t  doorsnd;                       /* 0x97e35 */
+    uint8_t  moving;                        /* local_24 */
+    unsigned in;                            /* 0x97d3a */
+    uint32_t hc_t;                          /* 0xa4874: a hendikep állításának ismétlése */
+    uint32_t next;                          /* a videó következő képkockájának ideje */
+    Vid8     vid;
+} SelP;
+static SelP    S[2];
+static int16_t g_hc[2] = { 3, 3 };          /* 0x97d16: hendikep (két játékos mód) */
+static uint8_t g_keep[2];                   /* 0x97d44: a játékos megtartja a harcosát (a választó nem kérdezi) */
+static char    g_names[10][17];             /* 0xa487c: a harcosok neve a fighters/fi%d.cmp-ből */
+static const uint8_t *g_doorspr;            /* 0x97d51: az ablak ajtaja (két 48 px-es szárny, 96 magas) */
+
+static const char *const SEL_VIDEO[8] = {   /* 0x97d71 */
+    "fight/video/f1.brp", "fight/video/f2.brp", "fight/video/f3.brp", "fight/video/f4.brp",
+    "fight/video/f5.brp", "fight/video/f6.brp", "fight/video/f7.brp", "fight/video/f8.brp" };
+
+static void names_load(void)                /* 0x23190 */
+{
+    if (g_names[1][0]) return;
+    for (int i = 0; i < 10; i++) {
+        char nm[64]; size_t sz; FighterInfo fi;
+        snprintf(nm, sizeof nm, "fight/fighters/fi%d.cmp", i);
+        const uint8_t *d = pac_get(H.pac, nm, &sz);
+        if (d && fighter_info_load(&fi, d, sz)) snprintf(g_names[i], sizeof g_names[i], "%s", fi.name);
+    }
+}
+
+/* 0x23c6e: az arcképsor a képernyő teljes szélességében, körbeforgatva */
+static void sel_strip(const uint8_t *strip, int y, int scroll)
+{
+    if (scroll != 0x140) blit0(g_screen + y * 320, strip + scroll, 0x140 - scroll, 0x140, 0x20);
+    if (scroll != 0) blit0(g_screen + y * 320 + (0x140 - scroll), strip, scroll, 0x140, 0x20);
+}
+
+/* 0x23478: balra/jobbra léptet (40 px egy harcos), két játékos módban fel/le a hendikep; 1 = ütés vagy rúgás */
+static int sel_input(int p, uint32_t now)
+{
+    SelP *s = &S[p];
+    if (p == 0) {
+        if ((s->in & 1) == 1) { sfx_play(1, 1); s->target += 0x28; }
+        if (s->in & 2) { sfx_play(1, 1); s->target -= 0x28; }
+    } else {
+        if ((s->in & 1) == 1) { sfx_play(p + 1, 1); s->target -= 0x28; }
+        if (s->in & 2) { sfx_play(p + 1, 1); s->target += 0x28; }
+    }
+    if (s->target < 0) { s->target += 0x140; s->cur += 0x140; }
+    if (s->target > 0x140) { s->target -= 0x140; s->cur -= 0x140; }
+    if (s->in == 4) {
+        if (g_state == 0x15 && (int32_t)(now - s->hc_t) > 0) {
+            if (--g_hc[p] < 0) g_hc[p] = 0; else sfx_play(p + 1, 1);
+            s->hc_t = now + 0x48ccc;
+        }
+    } else if (s->in == 8 && g_state == 0x15 && (int32_t)(now - s->hc_t) > 0) {
+        if (++g_hc[p] < 8) sfx_play(p + 1, 1); else g_hc[p] = 7;
+        s->hc_t = now + 0x48ccc;
+    }
+    if (!(s->in & 0x30)) { s->in = 0; return 0; }
+    return 1;
+}
+
+/* 0x23de9: az ablak ajtaja. mode 1: az egy játékos ablak (80,25), 2: a két játékos ablakai (12 / 212, 50) */
+static void sel_doors(int p, int step, int secs, int mode)
+{
+    SelP *s = &S[p];
+    switch (s->door) {
+    case 1:
+        sfx_play(p + 1, 2);
+        s->door++;
+        /* fallthrough */
+    case 2:                                 /* nyílik */
+        if (s->ok) s->door = 4;
+        s->doorw = (int16_t)(s->doorw - step);
+        if (s->doorw < 7) { s->doorw = 6; s->door++; }
+        break;
+    case 4:
+        if (!s->doorsnd) { sfx_play(p + 1, 2); s->doorsnd = 1; }
+        /* fallthrough */
+    case 5:                                 /* csukódik */
+        s->doorw = (int16_t)(s->doorw + step * 2);
+        if (s->doorw > 0x2f) { s->doorw = 0x30; s->door++; }
+        break;
+    case 6:                                 /* zárva: lejárt idővel is választottnak számít */
+        if (secs == 0) s->ok = 1;
+        if (s->ok) s->pending = 0;
+        s->doorsnd = 0;
+        break;
+    }
+    if (s->doorw <= 0) return;
+    static const uint8_t DX[2] = { 0x0c, 0xd4 };       /* 0x230f8 */
+    uint8_t *base = mode == 1 ? g_screen + 0x1f90 : g_screen + 16000 + DX[p];
+    blit0(base, g_doorspr + 0x30 - s->doorw, s->doorw, 0x140, 0x60);
+    blit0(base + 0x60 - s->doorw, g_doorspr + 0x30, s->doorw, 0x140, 0x60);
+}
+
+/* a játékos ablakának videója: 30 képkocka/mp; ha véget ér, elölről, vagy a kijelölt harcosé töltődik be */
+static void sel_video(int p, uint32_t now, int palbase)
+{
+    SelP *s = &S[p];
+    if ((int32_t)(now - s->next) < 0) return;
+    for (int tries = 0; tries < 3; tries++) {
+        int got = vid_frame(&s->vid, palbase);
+        s->next = now + 0x9b4e;
+        if (got) return;
+        if (!s->pending) vid_rewind(&s->vid);
+        else {                              /* a kijelölt harcos videója, és nyílik az ajtó */
+            vid_open(&s->vid, SEL_VIDEO[(s->pending - 1) & 7]);
+            s->pending = 0;
+            s->door = 1;
+        }
+        if (!s->vid.file) return;
+    }
+}
+
+static void sel_begin(const char *image)
+{
+    load_into(g_work, 0x1f720, image);
+    g_font = g_work + 0xfd20;
+    g_doorspr = g_work + 0x12049;
+    names_load();
+    sfx_stop_all();
+    sfx_bank_load(1, "select");
+}
+
+/* 0x241ef: visszaad 0-t, ha a játékos választott (g_fighter[0]), 1-et, ha Esc-kel kilépett */
+static int select_1p(void)
+{
+    SelP *s = &S[0];
+    int ret = 0, done = 0, keep_acc = g_acc, secs = 1, timeout = 0, fin = 0;
+    uint32_t fin_t = 0;
+    vid_close(&S[0].vid); vid_close(&S[1].vid);
+    memset(S, 0, sizeof S);
+    s->target = s->cur = (int16_t)((((g_fighter[0] & 7) - 3) & 7) * 0x28);
+    s->doorw = 0x30;
+    s->door = 1;
+    vid_open(&s->vid, SEL_VIDEO[((g_fighter[0] & 7) - 1) & 7]);    /* az eredeti itt hibával kilép, ha nincs meg */
+    sel_begin("fight/front/select1p.cmp");
+    const uint8_t *strip = g_work + 0xd520, *marker = g_work + 0x120ac;
+    cls();
+    clear_rect(g_work + 0x14287, 9, 6);
+    flip();
+    memcpy(g_screen, g_work + 800, 0x3480 * 4);
+    g_deb[0] = g_deb[1] = 0;
+    uint32_t t0 = fe_time(), deadline = t0 + 0x234332d;            /* 31 másodperc */
+    s->hc_t = S[1].hc_t = t0;
+    pal_from(g_work, 0x100); pal_apply();
+    for (;;) {
+        if (done || g_quit) break;
+        uint32_t now = fe_time();
+        sel_strip(strip, 0xa2, s->cur);
+        s->in = raw_input(0);
+        if (key_hit(1)) { cls(); flip(); ret = 1; break; }
+        if (!s->ok) {
+            if (s->cur == s->target) {
+                s->ok = (uint8_t)sel_input(0, now);
+                if (s->ok && s->door < 4) s->door = 4;
+                if (s->cur == s->target && s->moving) {
+                    s->moving = 0;
+                    s->pending = (uint8_t)(s->target / 0x28 + 3);
+                }
+            } else {
+                s->moving = 1;
+                if (s->door < 4) s->door = 4;
+                if (s->cur < s->target) { s->cur = (int16_t)(s->cur + g_step * 2); if (s->target < s->cur) s->cur = s->target; }
+                else { s->cur = (int16_t)(s->cur - g_step * 2); if (s->cur < s->target) s->cur = s->target; }
+            }
+        }
+        sel_video(0, now, 0x80);
+        if (s->vid.pix) rect_copy(0x58, 0x19, s->vid.pix, s->vid.w, s->vid.h);
+        sel_doors(0, g_step, secs, 1);
+        const char *nm = g_names[(s->cur / 0x28 + 2) % 8 + 1];
+        clear_rect(g_screen + 0x2d7, 0x52, 0xe);
+        text_draw(0x7f - (text_width(nm) >> 1), 2, nm, 0);
+        blit0(g_screen + 0xc5d0, marker, 0x28, 0x140, 0x24);
+        secs = (int32_t)(deadline - now) / (int)PIT_SEC;
+        if (secs < 0) {
+            secs = 0;
+            if (!timeout) { timeout = 1; S[1].door = 4; s->door = 4; }
+        }
+        char buf[16];
+        snprintf(buf, sizeof buf, "%02d", secs);
+        clear_rect(g_screen + 0x27b6, 0x1b, 0xe);
+        text_draw(0x103 - (text_width(buf) >> 1), 0x1f, buf, 0);
+        flip();
+        if (s->ok && s->door == 6 && !fin) { fin = 1; fin_t = now + 0x246666; }
+        if (fin && (int32_t)(now - fin_t) > 0) done = 1;
+        frame_step(now);
+    }
+    g_acc = keep_acc;
+    cls(); flip();
+    vid_close(&s->vid);
+    if (s->ok) g_fighter[0] = (s->cur / 0x28 + 2) % 8 + 1;
+    sfx_stop_all();
+    return ret;
+}
+
+/* 0x24b22: két játékos. Felül a P1 arcképsora (a kijelölt a 40. oszlopnál), alul a P2-é (a 240.-nél) */
+static int select_2p(void)
+{
+    int ret = 0, done = 0, keep_acc = g_acc, secs = 1, timeout = 0, fin = 0;
+    uint32_t fin_t = 0;
+    static const int ADD[2] = { 1, 6 };     /* 0x97e25: az eltolásból a harcos sorszáma */
+    static const int VX[2] = { 20, 220 };   /* 0x97e2d: a videó helye */
+    static const int HX[2] = { 0x87, 0xac };/* 0x23110: a hendikep számjegyének helye */
+    vid_close(&S[0].vid); vid_close(&S[1].vid);
+    memset(S, 0, sizeof S);
+    S[0].cur = S[0].target = (int16_t)((((g_fighter[0] & 7) - 2) & 7) * 0x28);
+    S[1].cur = S[1].target = (int16_t)((((g_fighter[1] & 7) - 7) & 7) * 0x28);
+    for (int p = 0; p < 2; p++) {
+        S[p].doorw = 0x30;
+        S[p].ok = g_keep[p] != 0;
+        S[p].door = !S[p].ok;
+        vid_open(&S[p].vid, SEL_VIDEO[((g_fighter[p] & 7) - 1) & 7]);
+    }
+    sel_begin("fight/front/select2p.cmp");
+    sfx_bank_load(2, "select");
+    const uint8_t *strip = g_work + 0xd520, *marker = g_work + 0x12020;
+    cls();
+    flip();
+    memcpy(g_screen + 0x2a80, g_work + 800, 0x27b0 * 4);
+    g_deb[0] = g_deb[1] = 0;
+    uint32_t t0 = fe_time(), deadline = t0 + 0x234332d;
+    S[0].hc_t = S[1].hc_t = t0;
+    pal_from(g_work, 0x100); pal_apply();
+    for (;;) {
+        if (done || g_quit) break;
+        uint32_t now = fe_time();
+        sel_strip(strip, 1, S[0].cur);
+        sel_strip(strip, 0xa2, S[1].cur);
+        S[0].in = raw_input(0); S[1].in = raw_input(1);
+        if (key_hit(1)) { cls(); flip(); ret = 1; break; }
+        for (int p = 0; p < 2; p++) {
+            SelP *s = &S[p];
+            if (!s->ok) {
+                if (s->cur == s->target) {
+                    s->ok = (uint8_t)sel_input(p, now);
+                    if (s->ok && s->door < 4) s->door = 4;
+                    if (s->cur == s->target && s->moving) {
+                        s->moving = 0;
+                        s->pending = (uint8_t)(s->target / 0x28 + ADD[p] + 1);
+                    }
+                } else {
+                    s->moving = 1;
+                    s->door = 4;
+                    if (s->cur < s->target) { s->cur = (int16_t)(s->cur + g_step * 2); if (s->target < s->cur) s->cur = s->target; }
+                    else { s->cur = (int16_t)(s->cur - g_step * 2); if (s->cur < s->target) s->cur = s->target; }
+                }
+            }
+            sel_video(p, now, p * 0x40 + 0x80);
+            if (s->vid.pix) rect_copy(VX[p], 0x32, s->vid.pix, s->vid.w, s->vid.h);
+            sel_doors(p, g_step, secs, 2);
+        }
+        const char *nm = g_names[(S[0].cur / 0x28 + 1) % 8 + 1];
+        clear_rect(g_screen + 0xb913, 0x52, 0xe);
+        text_draw(0x3b - (text_width(nm) >> 1), 0x94, nm, 0);
+        nm = g_names[(S[1].cur / 0x28 + 6) % 8 + 1];
+        clear_rect(g_screen + 0xb9db, 0x52, 0xe);
+        text_draw(0x103 - (text_width(nm) >> 1), 0x94, nm, 0);
+        blit0(g_screen + 0x168, marker, 0x28, 0x140, 0x24);
+        blit0(g_screen + 0xc670, marker + 0x2d00, 0x28, 0x140, 0x24);
+        secs = (int32_t)(deadline - now) / (int)PIT_SEC;
+        if (secs < 0) {
+            secs = 0;
+            if (!timeout) { timeout = 1; S[1].door = 4; S[0].door = 4; }
+        }
+        char buf[16];
+        snprintf(buf, sizeof buf, "%02d", secs);
+        clear_rect(g_screen + 0x4413, 0x1b, 0xe);
+        text_draw(0xa0 - (text_width(buf) >> 1), 0x36, buf, 0);
+        for (int p = 0; p < 2; p++) {
+            clear_rect(g_screen + HX[p] + 0x7800, 0xe, 0xe);
+            snprintf(buf, sizeof buf, "%d", g_hc[p]);
+            text_draw(HX[p], 0x60, buf, 0);
+        }
+        flip();
+        if (S[0].ok && S[1].ok && S[0].door == 6 && S[1].door == 6 && !fin) { fin = 1; fin_t = now + 0x246666; }
+        if (fin && (int32_t)(now - fin_t) > 0) done = 1;
+        frame_step(now);
+    }
+    g_acc = keep_acc;
+    cls(); flip();
+    vid_close(&S[1].vid); vid_close(&S[0].vid);
+    if (S[0].ok) g_fighter[0] = (S[0].cur / 0x28 + 1) % 8 + 1;
+    if (S[1].ok) g_fighter[1] = (S[1].cur / 0x28 + 6) % 8 + 1;
+    sfx_stop_all();
+    return ret;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Kép kirakása be- és kiúsztatással (0x1ba66)                          */
+/* ------------------------------------------------------------------ */
+static void show_picture(const char *name, int secs)
+{
+    pal_black();
+    cls(); flip();
+    (void)menu_key();
+    uint8_t *img = load_cmp(name);
+    if (!img) return;
+    pal_from(img, 0x100);
+    memcpy(g_screen, img + 800, SCR_N);
+    flip();
+    for (int l = 0; l < 0xff && !g_quit; l += 6) { pal_fade(img, 0, 0xff, l); vsync(); pal_apply(); }
+    wait_until(fe_time() + (uint32_t)secs * PIT_SEC);
+    for (int l = 0xff; l > 0 && !g_quit; l -= 0xc) { pal_fade(img, 0, 0xff, l); vsync(); pal_apply(); }
+    cls(); flip();
+    free(img);
+}
+
+/* ------------------------------------------------------------------ */
+/*  Főmenü (ftitle.c, 0x17fd4)                                          */
+/* ------------------------------------------------------------------ */
+static int g_sel, g_ang;                    /* 0x96868 kijelölt pont, 0x96874 a henger elfordulása (textúrasor) */
+static int g_champ_reset;                   /* a két játékos módba lépve a bajnok-sorozat nullázódik (0x9a181 = -1) */
+static int g_by;                            /* 0xa4410: a henger y helye */
+static uint32_t g_idle;                     /* 0x95df4: az utolsó gombnyomás ideje */
+static uint8_t *g_barrel;                   /* 0x9686c: front/barrel.cmp, 112x128 */
+static const uint8_t *g_doors;              /* 0x96870: front/doors.cmp pixelei, 320x200 */
+
+/* 0x16e91: a henger sorainak textúrasora (a görbület) */
+static const uint8_t BARREL_ROW[48] = {
+    6, 11, 14, 16, 18, 20, 22, 24, 25, 27, 28, 30, 31, 32, 34, 35, 36, 38, 39, 40, 41, 42, 43, 44,
+    45, 46, 47, 49, 50, 52, 53, 54, 56, 57, 58, 60, 61, 62, 64, 65, 67, 69, 71, 72, 75, 77, 80, 84 };
+
+/* 0x18d3c: a menüpontok felirata a 0x70..0x76-os színekkel van rajzolva; a kijelölté fehér, a többié fekete */
+static void title_colours(void)
+{
+    for (int i = 0; i < 7; i++) dac_set(i + 0x70, 0);
+    if ((g_sel & 7) < 6) dac_set((g_sel & 7) + 0x70, 0xffffff);
+}
+
+/* 0x18ef3: a henger: a textúra sorai a görbület szerint, a széle felé sötétítve */
+static void barrel_draw(int x, int y, int w, int h, int ang, const uint8_t *tex)
+{
+    uint8_t *dst = g_screen + x + y * 320;
+    if (y + h > 200) { h = 200 - y; if (h <= 0) return; }
+    for (int r = 0; r < h; r++) {
+        const uint8_t *row = tex + (((int)BARREL_ROW[r] + ang) & 0x7f) * 0x70;
+        uint8_t *d = dst + r * 320;
+        int dark = r < 0x10 ? (0x10 - r) / 3 : r < 0x21 ? -1 : (r - 0x20) / 3;
+        for (int i = 0; i < w; i++) {
+            int c = row[i];
+            if (dark >= 0 && c > 0x75 && c < 0x81) { c -= dark; if (c < 0x76) c = 0x76; }
+            d[i] = (uint8_t)c;
+        }
+    }
+}
+
+static void title_barrel(void)              /* 0x18da1 */
+{
+    barrel_draw(0x68, g_by, 0x70, 0x30, g_ang - 0x23, g_barrel);
+    piece(0x50, g_by, g_doors + 0xa0, 0x18, 0x140, 0x38, -1, 0x140);
+    piece(0xd8, g_by, g_doors + 0xa0, 0x18, 0x140, 0x38, 1, 0x140);
+    piece(0x68, g_by + 0x30, g_doors + 0xb8, 0x38, 0x140, 0x38, -1, 0x140);
+    piece(0xa0, g_by + 0x30, g_doors + 0xb8, 0x38, 0x140, 0x38, 1, 0x140);
+}
+
+static int title_input(uint8_t *key)        /* 0x17df7 */
+{
+    uint8_t k = *key;
+    if (k < 200) {
+        if (k == 0x39) { sfx_play(1, 2); return 1; }
+    } else if (k < 0xc9) {
+        g_sel--; sfx_play(1, 1); g_idle = fe_time(); title_colours();
+    } else if (k == 0xd0) {
+        g_sel++; sfx_play(1, 1); g_idle = fe_time(); title_colours();
+    }
+    *key = 0;
+    return 0;
+}
+
+static void title_exit(void)                /* 0x18cf4 */
+{
+    cls(); flip();
+    free(g_barrel); g_barrel = NULL;
+}
+
+/* visszaad: 0 = az állapot (g_state) be van állítva, -1 = kilépés */
+static int title_menu(void)
+{
+    uint32_t t_rep = fe_time();             /* local_40: a gombismétlés órája */
+    int l = 0, phase = 0;                   /* local_5c, local_24 */
+    uint8_t key = 0, prev;
+    sfx_stop_all();
+    sfx_bank_load(1, "title");
+    sfx_bank_load(2, "title");
+    g_humans = 0;
+    g_idle = fe_time();
+    uint8_t *img = g_work + 64000;          /* a doors.cmp RAW képe: fejléc, paletta, pixelek */
+    load_into(img, 0xfd20, "fight/front/doors.cmp");
+    g_barrel = load_cmp("fight/front/barrel.cmp");
+    if (!g_barrel) g_barrel = calloc(1, 112 * 128);
+    g_doors = g_work + 64800;
+    pal_from(img, 0x100); pal_apply();
+    cls(); flip(); cls(); flip();
+    g_deb[0] = g_deb[1] = 0;
+    g_by = 0xf0;
+    g_step = 1;
+    title_colours();
+    g_sel &= 7;
+    g_ang &= 0x7f;
+    for (;;) {
+        if (g_quit) { title_exit(); return -1; }
+        uint32_t now = fe_time();           /* 0x9a13f */
+        switch (phase) {
+        case 0:
+            cls();
+            phase = 1; l = 0x9f;
+            break;
+        case 1:                             /* a négy ajtónegyed becsúszik a sarkokból */
+            l -= g_step * 3;
+            if (l < 1) l = 0;
+            piece(-l, -l, g_doors, 0xa0, 0x140, 100, 1, 0x140);
+            piece(l + 0xa0, -l, g_doors, 0xa0, 0x140, 100, -1, 0x140);
+            piece(-l, l + 100, g_doors, 0xa0, 0x140, 100, 1, -0x140);
+            piece(l + 0xa0, l + 100, g_doors, 0xa0, 0x140, 100, -1, -0x140);
+            if (l < 1) {
+                memcpy(g_work, g_screen, SCR_N);
+                phase = 2; l = 0;
+                sfx_play(1, 6); sfx_play(2, 5);
+            }
+            break;
+        case 2:                             /* oldalsó elemek kétoldalról */
+            memcpy(g_screen, g_work, SCR_N);
+            l += g_step * 3;
+            if (l > 0x9f) l = 0xa0;
+            piece(l - 0xa0, 0, g_doors + 0x46a0, 0xa0, 0x140, 0x2c, 1, -0x140);
+            piece(l - 0x50, 0x2c, g_doors + 0xf0, 0x50, 0x140, 0x38, 1, -0x140);
+            piece(0x140 - l, 0, g_doors + 0x46a0, 0xa0, 0x140, 0x2c, -1, -0x140);
+            piece(0x140 - l, 0x2c, g_doors + 0xf0, 0x50, 0x140, 0x38, -1, -0x140);
+            piece(l - 0xa0, 0x9c, g_doors + 0x46a0, 0xa0, 0x140, 0x2c, 1, 0x140);
+            piece(l - 0x50, 100, g_doors + 0xf0, 0x50, 0x140, 0x38, 1, 0x140);
+            piece(0x140 - l, 0x9c, g_doors + 0x46a0, 0xa0, 0x140, 0x2c, -1, 0x140);
+            piece(0x140 - l, 100, g_doors + 0xf0, 0x50, 0x140, 0x38, -1, 0x140);
+            if (l > 0x9f) {
+                phase = 3;
+                memcpy(g_work, g_screen, SCR_N);
+                l = 0;
+                sfx_play(1, 6); sfx_play(2, 5);
+            }
+            break;
+        case 3:                             /* felső és alsó elemek */
+            l += g_step * 2;
+            if (l > 0x60) l = 0x61;
+            memcpy(g_screen, g_work, SCR_N);
+            piece(0x18, l - 0x20, g_doors + 0xc800, 0x60, 0x140, 0x28, 1, 0x140);
+            piece(200, l - 0x20, g_doors + 0xc800, 0x60, 0x140, 0x28, -1, 0x140);
+            piece(0x78, l - 0x20, g_doors + 0xc840, 0x28, 0x140, 0x28, 1, 0x140);
+            piece(0xa0, l - 0x20, g_doors + 0xc840, 0x28, 0x140, 0x28, -1, 0x140);
+            piece(0x30, l - 0x48, g_doors + 0x9618, 0x18, 0x140, 0x28, 1, 0x140);
+            piece(0x30, l - 0x70, g_doors + 0x9600, 0x18, 0x140, 0x28, 1, 0x140);
+            piece(0xf7, l - 0x48, g_doors + 0x9618, 0x18, 0x140, 0x28, 1, 0x140);
+            piece(0xf7, l - 0x70, g_doors + 0x9600, 0x18, 0x140, 0x28, 1, 0x140);
+            piece(0x18, 200 - l, g_doors + 0xc800, 0x60, 0x140, 0x28, 1, -0x140);
+            piece(200, 200 - l, g_doors + 0xc800, 0x60, 0x140, 0x28, -1, -0x140);
+            piece(0x78, 200 - l, g_doors + 0xc840, 0x28, 0x140, 0x28, 1, -0x140);
+            piece(0xa0, 200 - l, g_doors + 0xc840, 0x28, 0x140, 0x28, -1, -0x140);
+            piece(0x30, 0x118 - l, g_doors + 0x9618, 0x18, 0x140, 0x28, 1, 0x140);
+            piece(0x30, 0xf0 - l, g_doors + 0x9600, 0x18, 0x140, 0x28, 1, 0x140);
+            piece(0xf7, 0x118 - l, g_doors + 0x9618, 0x18, 0x140, 0x28, 1, 0x140);
+            piece(0xf7, 0xf0 - l, g_doors + 0x9600, 0x18, 0x140, 0x28, 1, 0x140);
+            if (l > 0x60) {
+                phase = 4;
+                memcpy(g_work, g_screen, SCR_N);
+                l = 0;
+                sfx_play(1, 6);
+            }
+            break;
+        case 4:                             /* palettavillanás, aztán a logó */
+            for (int a = 0; a < 200 && !g_quit; a += 0x14) { pal_flash(img, 0, 0xff, a); vsync(); pal_apply(); }
+            for (int a = 200; a > 0 && !g_quit; a -= 10) { pal_flash(img, 0, 0xff, a); vsync(); pal_apply(); }
+            vsync();
+            pal_from(img, 0x100); pal_apply();
+            piece(0x40, 0x3a, g_doors + 0xc370, 0xb0, 0x140, 0x2c, 1, 0x140);
+            memcpy(g_work, g_screen, SCR_N);
+            l = 0;
+            phase = 5;
+            sfx_play(1, 3);
+            break;
+        case 5:
+            l += g_step;
+            if (l > 0x36) l = 0x37;
+            memcpy(g_screen, g_work, SCR_N);
+            if (l > 0x36) { l = 0xa0; phase = 6; }
+            break;
+        case 6:
+            piece(0x30, 0x68, g_doors + 0x9660, 0xdc, 0x140, 0x24, 1, 0x140);
+            memcpy(g_work, g_screen, SCR_N);
+            l = 0xa0;
+            g_ang = g_sel << 4;
+            g_idle = fe_time();
+            sfx_play(1, 3); sfx_play(2, 4);
+            phase = 7;
+            title_colours();
+            break;
+        case 7:                             /* a henger feljön és a kijelölt pontra fordul */
+            memcpy(g_screen, g_work, SCR_N);
+            if (g_by < 0x8d) g_by = 0x8c;
+            else { g_by -= g_step; g_ang = g_by - 0x8c; }
+            if (g_ang < g_sel * 0x10) g_ang += g_step;
+            if (g_sel * 0x10 < g_ang) g_ang -= g_step;
+            title_barrel();
+            if ((g_sel & 7) >= 5) {         /* a három üres pontot átugorja, abba az irányba, amerre forog */
+                if (g_ang < g_sel * 0x10) g_sel++; else g_sel--;
+                title_colours();
+            }
+            break;
+        }
+        if (fe_time() - t_rep > 0x30888) key = menu_key();
+        prev = key;
+        if (title_input(&key)) {
+            switch (g_sel & 7) {
+            case 0: g_humans = 1; g_state = 0x14; title_exit(); return 0;
+            case 1: g_humans = 3; g_state = 0x15; g_champ_reset = 1; title_exit(); return 0;
+            case 2: g_state = 0x16; title_exit(); return 0;
+            case 3: g_state = 0xf; title_exit(); return 0;
+            case 4: title_exit(); return -1;
+            }
+        }
+        flip();
+        if (now - g_idle > 10000000) break;
+        if (prev != key) t_rep = fe_time();
+        if (key_hit(1)) {                   /* Esc: a QUIT pontra ugrik */
+            g_sel = 4;
+            title_colours();
+            g_idle = fe_time();
+        }
+        frame_step(now);
+    }
+    g_state = 0xe;                          /* 8,4 mp tétlenség: bemutató */
+    title_exit();
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/*  "Terminál": betűnként kiíródó szöveg (0x19170, 0x191c8, 0x19573,    */
+/*  0x198c7). 8x8-as jelek a képernyők sprite-lapjának elején (40 jel    */
+/*  egy sorban, a 0x20-as jeltől); a szöveg a háttérkép egy részére      */
+/*  íródik, onnan kerül a képernyőre.                                   */
+/* ------------------------------------------------------------------ */
+static struct {
+    int cols, rows, col, row;               /* 0x96cc4, 0x96cc5, 0xa4783, 0xa4782 */
+    uint32_t next, delay;                   /* 0x96cc6: a következő jel ideje, 0x96cc0: a jelek közti idő */
+    const char *txt;                        /* 0xa477c */
+} T;
+
+static void term_init(int cols, int rows, uint32_t now, uint32_t delay)
+{
+    T.cols = cols; T.rows = rows; T.col = T.row = 0; T.next = now; T.delay = delay; T.txt = "";
+}
+
+static uint8_t *term_at(uint8_t *buf) { return buf + T.col * 8 + T.row * 0xa00; }
+
+/* 0x191c8: a kurzor az adott helyre áll, és innen íródik ki a szöveg */
+static void term_goto(uint8_t *buf, const uint8_t *font, int col, int row, const char *text)
+{
+    blit0(term_at(buf), font, 8, 0x140, 8);
+    T.row = row; T.col = col; T.txt = text;
+}
+
+/* 0x19573: az esedékes jelek kiírása; 1, ha a szöveg végére ért (ilyenkor a kurzor villog) */
+static int term_type(const uint8_t *font, uint8_t *buf, uint32_t now)
+{
+    int done = 0;
+    while ((int32_t)(now - T.next) >= 0 && !done) {
+        if (!*T.txt) { done = 1; break; }
+        unsigned c = (uint8_t)(*T.txt - 0x20);
+        if (c == 0x5c) {                    /* '|': új sor, az utolsó sorban görgetés */
+            blit0(term_at(buf), font, 8, 0x140, 8);
+            T.col = 0;
+            if (T.row < T.rows) T.row++;
+            else blit0(buf, buf + 0xa00, T.cols << 3, 0x140, T.rows * 8 + 8);
+        } else {
+            blit0(term_at(buf), font + (c / 0x28) * 0xa00 + (c % 0x28) * 8, 8, 0x140, 8);
+            T.col++;
+        }
+        T.next = now + T.delay;
+        T.txt++;
+        blit0(term_at(buf), font + 0x1478, 8, 0x140, 8);        /* a kurzor (teli négyzet) */
+    }
+    if (done) blit0(term_at(buf), ((now / 0x1369d) & 2) ? font + 0x1478 : font, 8, 0x140, 8);
+    return done;
+}
+
+/* 0x198c7: a kurzor előtti jelek fényesebbek: a "colour" színű pixelekhez a tábla értéke adódik.
+ * A tábla 32 elemű, de az eredeti túlolvas rajta (kész szövegnél és a sor elején): az utána álló bájtok is itt vannak */
+static void term_glow(uint8_t *scr, int done, uint8_t colour)
+{
+    static const uint8_t GLOW[96] = {       /* 0x96cca */
+        1,1,1,2,2,2,3,3,3,4,4,4,4,5,5,5,5,6,6,6,6,7,7,7,7,7,7,7,7,7,7,7,1,4,0,194,255,30,0,110,0,78,0,110,110,42,128,129,
+        130,74,0,182,0,6,1,214,0,110,110,42,131,132,133,250,0,86,1,166,1,134,1,110,110,42,134,135,136,130,1,238,1,62,2,14,
+        2,110,110,42,137,138,139,0,0,0,0,0 };
+    uint8_t *p = scr + T.row * 0xa00;
+    int x0 = T.col * 8 - 0x18, k0 = 0;
+    if (x0 < 0) { k0 = -x0; x0 = 0; }
+    if (done) { x0 += 0x18; k0 += 0x18; }
+    for (int r = 0; r < 8; r++)
+        for (int x = x0, k = k0; x < x0 + 0x20; x++, k++) {
+            uint8_t *q = p + r * 0x140 + x;
+            if (q >= g_screen && q < g_screen + SCR_N && k < 96 && *q == colour) *q = (uint8_t)(*q + GLOW[k]);
+        }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Statisztika a két játékos módban (0x1d789 könyvelés, 0x1c79b kép)    */
+/* ------------------------------------------------------------------ */
+static int16_t g_stat_w[2][10], g_stat_l[2][10];    /* 0xb7fbc: játékosonként és harcosonként győzelem, vereség */
+static int g_champ = -1, g_streak;                  /* 0x9a181: az utolsó győztes, 0x9a183: sorozatban nyert meccsei */
+
+static void stats_update(int winner)        /* 0x1d789 (a menetenkénti számlálók nélkül, azok nem látszanak sehol) */
+{
+    int loser = winner ^ 1;
+    g_stat_w[winner][g_fighter[winner] % 10]++;
+    g_stat_l[loser][g_fighter[loser] % 10]++;
+    if (winner == g_champ) g_streak++;
+    else { g_champ = winner; g_streak = 1; }
+}
+
+static void stats_screen(void)              /* 0x1c79b */
+{
+    static const int COL[2] = { 4, 0x1c }, CCOL[2] = { 3, 0x1b };      /* 0x19138, 0x19148 */
+    static char buf[48];
+    int phase = 0, done = 0, f = 0, pl = 0, tw[2] = { 0, 0 }, tl[2] = { 0, 0 };
+    music_play(0x1e);
+    load_into(g_work, 0x1f720, "fight/front/statistx.cmp");
+    names_load();
+    const uint8_t *font = g_work + 0xfd20;
+    uint8_t *tb = g_work + 0xd28;           /* a szövegmező a háttérkép (8,8) pontjától */
+    pal_from(g_work, 0x100); pal_apply();
+    memcpy(g_screen, g_work + 800, 0x3e30 * 4);
+    uint32_t now = fe_time();
+    term_init(0x26, 0x16, now, 0x1369);
+    term_goto(tb, font, 0, 0, "");
+    g_deb[0] = g_deb[1] = 0;
+    (void)any_key();
+    for (;;) {
+        if (g_quit) break;
+        switch (phase) {
+        case 0: term_goto(tb, font, 0xe, 1, "STATISTICS"); phase++; f = 1; break;
+        case 1: if (done) { term_goto(tb, font, 3, 4, "PLAYER 1                PLAYER 2"); phase++; } break;
+        case 2: if (done) { term_goto(tb, font, 4, 5, "  W   L    CHARACTER      W   L"); phase++; f = 1; } break;
+        case 3:
+            if (done) {
+                if (f < 9) { term_goto(tb, font, 0x10, f + 6, g_names[f]); f++; }
+                else phase++;
+            }
+            break;
+        case 4: term_goto(tb, font, 0x10, 0x10, "TOTAL"); phase++; f = 1; pl = 0; break;
+        case 5:
+            if (done) {
+                if (f < 9) {
+                    snprintf(buf, sizeof buf, "%3d %3d", g_stat_w[pl][f], g_stat_l[pl][f]);
+                    term_goto(tb, font, COL[pl], f + 6, buf);
+                    if (pl) f++;
+                    pl ^= 1;
+                } else phase++;
+            }
+            break;
+        case 6:
+            tw[0] = tw[1] = tl[0] = tl[1] = 0;
+            for (int i = 1; i < 9; i++) for (int p = 0; p < 2; p++) { tw[p] += g_stat_w[p][i]; tl[p] += g_stat_l[p][i]; }
+            phase++; f = 0;
+            /* fallthrough */
+        case 7:
+            if (done) {
+                if (f < 2) {
+                    snprintf(buf, sizeof buf, "%3d %3d", tw[f], tl[f]);
+                    term_goto(tb, font, COL[f], 0x10, buf);
+                    f++;
+                } else phase++;
+            }
+            break;
+        case 8:
+            if (done) {
+                if (g_champ < 0) term_goto(tb, font, 0, 0x12, "                                      ");
+                else {
+                    if (g_streak < 2) snprintf(buf, sizeof buf, "CHAMPION!");
+                    else snprintf(buf, sizeof buf, "%3d WINS", g_streak);
+                    term_goto(tb, font, CCOL[g_champ], 0x12, buf);
+                }
+                phase++;
+            }
+            break;
+        case 9: if (done) { term_goto(tb, font, 8, 0x15, "F1 - RESET STATISTICS"); phase++; } break;
+        case 10: phase++; break;
+        case 0xb:
+            if (done) { term_goto(tb, font, 0, 0x16, ""); phase++; }
+            g_deb[0] = g_deb[1] = 0;
+            T.delay = 0x1369;
+            break;
+        }
+        int key = any_key();
+        unsigned in = raw_input(0) | raw_input(1);
+        if (phase < 0xc) {
+            if (in || key) T.delay = 0;     /* gombnyomásra a szöveg azonnal kiíródik */
+        } else if (in || key) {
+            if (key != 0x3b) break;         /* F1: a statisztika törlése, a számok újra kiíródnak */
+            memset(g_stat_w, 0, sizeof g_stat_w); memset(g_stat_l, 0, sizeof g_stat_l);
+            g_champ = -1; g_streak = 0;
+            phase = 5; f = 1; pl = 0;
+        }
+        done = term_type(font, tb, now);
+        blit0(g_screen + 0xa08, tb, 0x130, 0x140, 0xb0);
+        term_glow(g_screen + 0xa08, done, 0x20);
+        flip();
+        now = fe_time();
+    }
+    cls(); flip();
+}
+
+/* ------------------------------------------------------------------ */
+/*  Meccs előtti képernyő (0x236d8): front/seltvs.cmp, a két harcos      */
+/*  videója és neve, 3 mp vagy gombnyomásig                             */
+/* ------------------------------------------------------------------ */
+static void vs_screen(void)
+{
+    static const int CX[2] = { 0x5f, 0xdf };            /* 0x230f4: a nevek közepe */
+    load_into(g_work, 0x1f720, "fight/front/seltvs.cmp");
+    g_font = g_work + 0xfd20;
+    names_load();
+    pal_from(g_work, 0x100); pal_apply();
+    Vid8 v[2] = { { 0 }, { 0 } };
+    for (int p = 0; p < 2; p++) vid_open(&v[p], SEL_VIDEO[(g_fighter[p] - 1) % 9 & 7]);
+    music_play(0);
+    memcpy(g_screen, g_work + 800, 0x3e30 * 4);
+    for (int p = 0; p < 2; p++) {
+        const char *nm = g_names[g_fighter[p] % 10];
+        text_draw(CX[p] - (text_width(nm) >> 1), 0x11, nm, 0);
+    }
+    uint32_t t = fe_time(), end = t + 0x369999;
+    int skip = any_key();                   /* a már lenyomott gomb nem számít */
+    (void)skip;
+    g_deb[0] = g_deb[1] = 0; (void)menu_key();
+    for (int done = 0; !done && !g_quit; ) {
+        if ((int32_t)(fe_time() - end) >= 0) done = 1;
+        if (menu_key() || any_key()) done = 1;
+        for (int p = 0; p < 2; p++) {
+            if (!vid_frame(&v[p], p * 0x40 + 0x80)) { vid_rewind(&v[p]); vid_frame(&v[p], p * 0x40 + 0x80); }
+            if (v[p].pix) rect_copy(p ? 0xba : 0x36, 0x28, v[p].pix, v[p].w, v[p].h);
+        }
+        flip();
+        wait_until(t);
+        t += 0x9b4e;
+    }
+    vid_close(&v[0]); vid_close(&v[1]);
+    cls(); flip();
+}
+
+/* ------------------------------------------------------------------ */
+/*  Bolygóképernyő (0x16f11, képkockánként 0x17739): az egy játékos mód  */
+/*  ellenfelének választása. A BRender-jelenetet itt egy kis szoftveres  */
+/*  raszterező rajzolja a 8 bites képpufferbe (z-pufferrel).            */
+/* ------------------------------------------------------------------ */
+#include "dos_materials.h"
+
+static Model    g_pm[24];
+static int      g_npm;
+static float    g_pc[24][3];                /* a modellek középpontja (a modell saját koordinátáiban) */
+static float  (*g_pn[24])[3];               /* csúcsnormálisok */
+static uint8_t *g_ptex;                     /* fighters/planets.cmp, 256x256: a THESUN anyag textúrája */
+static float    g_zb[SCR_N];
+static char     g_pdesc[9][257];            /* a bolygók leírása (FIGHT.EXE 0x95e7e, 9 × 256 bájt) */
+
+static void planets_load(void)
+{
+    if (g_npm) return;
+    size_t sz, usz;
+    const uint8_t *d = pac_get(H.pac, "fight/fighters/planets.dat", &sz);
+    if (d) g_npm = model_load_all(d, sz, g_pm, 24);
+    for (int i = 0; i < g_npm; i++) {
+        Model *m = &g_pm[i];
+        float c[3] = { 0, 0, 0 };
+        for (int k = 0; k < m->nverts; k++) { c[0] += m->verts[k].x; c[1] += m->verts[k].y; c[2] += m->verts[k].z; }
+        for (int a = 0; a < 3; a++) g_pc[i][a] = m->nverts ? c[a] / (float)m->nverts : 0;
+        g_pn[i] = calloc((size_t)(m->nverts ? m->nverts : 1), sizeof *g_pn[i]);
+        for (int f = 0; f < m->nfaces; f++) {           /* simított normálisok, kifelé fordítva */
+            const Face *fc = &m->faces[f];
+            if (fc->v[0] >= m->nverts || fc->v[1] >= m->nverts || fc->v[2] >= m->nverts) continue;
+            const Vec3 *a = &m->verts[fc->v[0]], *b = &m->verts[fc->v[1]], *e = &m->verts[fc->v[2]];
+            float u[3] = { b->x - a->x, b->y - a->y, b->z - a->z }, w[3] = { e->x - a->x, e->y - a->y, e->z - a->z };
+            float n[3] = { u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0] };
+            float out[3] = { a->x - g_pc[i][0], a->y - g_pc[i][1], a->z - g_pc[i][2] };
+            if (n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0) { n[0] = -n[0]; n[1] = -n[1]; n[2] = -n[2]; }
+            for (int k = 0; k < 3; k++) for (int a2 = 0; a2 < 3; a2++) g_pn[i][fc->v[k]][a2] += n[a2];
+        }
+        for (int k = 0; k < m->nverts; k++) {
+            float *n = g_pn[i][k], l = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+            if (l > 0) { n[0] /= l; n[1] /= l; n[2] /= l; }
+        }
+    }
+    d = pac_get(H.pac, "fight/fighters/planets.cmp", &sz);
+    g_ptex = d ? cmp_decode(d, sz, &usz) : NULL;
+    if (g_ptex && usz < 65536) { free(g_ptex); g_ptex = NULL; }
+    /* a leírások a FIGHT.EXE adatai között: "Inferno  :|..." -tól 9 × 256 bájt */
+    char path[1200];
+    snprintf(path, sizeof path, "%sFIGHT.EXE", H.root ? H.root : "");
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        fseek(f, 0, SEEK_END);
+        long n = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        uint8_t *x = n > 0 ? malloc((size_t)n) : NULL;
+        if (x && fread(x, 1, (size_t)n, f) == (size_t)n)
+            for (long i = 0; i + 9 * 256 <= n; i++)
+                if (!memcmp(x + i, "Inferno  :", 10)) {
+                    for (int k = 0; k < 9; k++) { memcpy(g_pdesc[k], x + i + k * 256, 256); g_pdesc[k][256] = 0; }
+                    break;
+                }
+        free(x);
+        fclose(f);
+    }
+}
+
+typedef struct { float x, y, z, a, b; } PV;  /* képernyő x, y, mélység (-z), és a két interpolált érték */
+
+/* egy háromszög: mode 0 = színrámpa (a = fény 0..1; base, range), 1 = textúra (a, b = u, v) */
+static void tri(const PV *p0, const PV *p1, const PV *p2, int mode, int base, int range)
+{
+    float minx = fminf(p0->x, fminf(p1->x, p2->x)), maxx = fmaxf(p0->x, fmaxf(p1->x, p2->x));
+    float miny = fminf(p0->y, fminf(p1->y, p2->y)), maxy = fmaxf(p0->y, fmaxf(p1->y, p2->y));
+    int x0 = (int)floorf(minx), x1 = (int)ceilf(maxx), y0 = (int)floorf(miny), y1 = (int)ceilf(maxy);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > SCR_W - 1) x1 = SCR_W - 1;
+    if (y1 > SCR_H - 2) y1 = SCR_H - 2;     /* az utolsó sor a panelé (0x16f11 törli) */
+    float area = (p1->x - p0->x) * (p2->y - p0->y) - (p2->x - p0->x) * (p1->y - p0->y);
+    if (fabsf(area) < 1e-6f) return;
+    for (int y = y0; y <= y1; y++)
+        for (int x = x0; x <= x1; x++) {
+            float px = (float)x + 0.5f, py = (float)y + 0.5f;
+            float w0 = ((p1->x - px) * (p2->y - py) - (p2->x - px) * (p1->y - py)) / area;
+            float w1 = ((p2->x - px) * (p0->y - py) - (p0->x - px) * (p2->y - py)) / area;
+            float w2 = 1 - w0 - w1;
+            if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+            float z = w0 * p0->z + w1 * p1->z + w2 * p2->z;
+            int i = y * SCR_W + x;
+            if (z >= g_zb[i]) continue;
+            g_zb[i] = z;
+            float a = w0 * p0->a + w1 * p1->a + w2 * p2->a;
+            if (mode == 0) {
+                if (a < 0) a = 0;
+                if (a > 0.9999f) a = 0.9999f;
+                g_screen[i] = (uint8_t)(base + (int)(a * (float)range));
+            } else if (g_ptex) {
+                float b = w0 * p0->b + w1 * p1->b + w2 * p2->b;
+                int u = (int)(a * 256.0f) & 255, v = (int)(b * 256.0f) & 255;
+                g_screen[i] = g_ptex[v * 256 + u];
+            }
+        }
+}
+
+typedef struct { const char *name; unsigned colour; int opacity; float ka, kd, ks, power; int flags, base, range; } DosMat_;
+static const DosMat_ *mat_find(const char *n);
+
+/* a jelenet: rot[k] a k. szereplő elfordulása (fok); vis[k] látszik-e; a kamera (pos, sorok) */
+static void planets_render(const float *rot, const uint8_t *vis, const float cam[3], const float R[3][3])
+{
+    const float sc = 1.0f / tanf(22.5f / 57.29578f);    /* field_of_view 45°, aspect 1.46 (0x96790) */
+    for (int i = 0; i < SCR_N; i++) g_zb[i] = 1e30f;
+    for (int k = -1; k < 15; k++) {
+        int mi = k < 0 ? 15 : 14 - k;                  /* a szereplők listája a fájl fordítottja; a Nap a gyökérben */
+        if (mi >= g_npm || (k >= 0 && !vis[k])) continue;
+        const Model *m = &g_pm[mi];
+        float ang = (k >= 0 && k < 10) ? rot[k] / 57.29578f : 0, c = cosf(ang), s = sinf(ang);
+        PV *pv = malloc(sizeof *pv * (size_t)(m->nverts ? m->nverts : 1));
+        float *lt = malloc(sizeof *lt * (size_t)(m->nverts ? m->nverts : 1));
+        int *ok = malloc(sizeof *ok * (size_t)(m->nverts ? m->nverts : 1));
+        for (int v = 0; v < m->nverts; v++) {
+            const Vec3 *q = &m->verts[v];
+            /* BrMatrix34RotateY: sor-vektor szorzás, (x, y, z) -> (x c + z s, y, -x s + z c) */
+            float w[3] = { q->x * c + q->z * s, q->y, -q->x * s + q->z * c };
+            const float *n0 = g_pn[mi][v];
+            float n[3] = { n0[0] * c + n0[2] * s, n0[1], -n0[0] * s + n0[2] * c };
+            float L[3] = { -w[0], -w[1], -w[2] }, ll = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
+            float d = ll > 0 ? (n[0] * L[0] + n[1] * L[1] + n[2] * L[2]) / ll : 0;
+            lt[v] = d;                              /* pontfény a Nap helyén (0x16f11: light, típus 0) */
+            float r[3] = { w[0] - cam[0], w[1] - cam[1], w[2] - cam[2] };
+            float xc = r[0] * R[0][0] + r[1] * R[0][1] + r[2] * R[0][2];
+            float yc = r[0] * R[1][0] + r[1] * R[1][1] + r[2] * R[1][2];
+            float zc = r[0] * R[2][0] + r[1] * R[2][1] + r[2] * R[2][2];
+            ok[v] = -zc > 0.1f && -zc < 150.0f;
+            float iz = ok[v] ? 1.0f / -zc : 0;
+            pv[v].x = 160.0f + xc * iz * sc / 1.46f * 160.0f;
+            pv[v].y = 100.0f - yc * iz * sc * 100.0f;
+            pv[v].z = -zc;
+            pv[v].a = 0; pv[v].b = 0;
+            if (m->uvs) { pv[v].a = m->uvs[v].u; pv[v].b = m->uvs[v].v; }
+        }
+        for (int f = 0; f < m->nfaces; f++) {
+            const Face *fc = &m->faces[f];
+            if (fc->v[0] >= m->nverts || fc->v[1] >= m->nverts || fc->v[2] >= m->nverts) continue;
+            if (!ok[fc->v[0]] || !ok[fc->v[1]] || !ok[fc->v[2]]) continue;
+            const char *mn = fc->mat && fc->mat <= m->nmats ? m->mats[fc->mat - 1] : "";
+            const DosMat_ *mt = mat_find(mn);
+            PV a = pv[fc->v[0]], b = pv[fc->v[1]], e = pv[fc->v[2]];
+            if (!strcmp(mn, "THESUN") && m->uvs) tri(&a, &b, &e, 1, 0, 0);
+            else {
+                float ka = mt ? mt->ka : 0.55f, kd = mt ? mt->kd : 0.2f;
+                int base = mt ? mt->base : 0, range = mt ? mt->range : 16;
+                a.a = ka + kd * fmaxf(0, lt[fc->v[0]]); b.a = ka + kd * fmaxf(0, lt[fc->v[1]]); e.a = ka + kd * fmaxf(0, lt[fc->v[2]]);
+                tri(&a, &b, &e, 0, base, range);
+            }
+        }
+        free(pv); free(lt); free(ok);
+    }
+}
+
+static const DosMat_ *mat_find(const char *n)
+{
+    for (size_t i = 0; i < sizeof DOS_MATERIALS / sizeof *DOS_MATERIALS; i++)
+        if (!strcmp(DOS_MATERIALS[i].name, n)) return (const DosMat_ *)&DOS_MATERIALS[i];
+    return NULL;
+}
+
+/* 0x16f11: def = a sorrend szerinti ellenfél (0..8). Visszaad: a választott harcos (1..9) vagy -1 (Esc) */
+static int planet_screen(int def)
+{
+    static const uint8_t ORDER[9] = { 0, 1, 2, 3, 4, 5, 6, 7, 8 };   /* 0x9677e: választás -> harcos - 1 */
+    static const uint8_t ACTOR[9] = { 2, 4, 3, 5, 1, 6, 7, 8, 0 };   /* 0x96787: választás -> szereplő */
+    static const float SPEED[10] = { 0.41f, 0.35f, 0.32f, 0.29f, 0.26f, 0.24f, 0.22f, 0.19f, 0.15f, 0.15f };  /* 0x967b0 */
+    static float rot[10];                    /* 0xa43d0: a keringés szöge (fok); a képernyő elején 0 */
+    uint8_t vis[15];
+    planets_load();
+    if (!g_npm) return -1;
+    memset(rot, 0, sizeof rot);
+    memset(vis, 1, sizeof vis);
+    for (int i = 0; i < 9; i++) if (g_beaten & (1u << i)) vis[ACTOR[i]] = 0;   /* a legyőzöttek bolygója már nincs meg */
+    if (!vis[8]) vis[9] = 0;
+    load_into(g_work, 0x1f720, "fight/fighters/planetsb.cmp");
+    const uint8_t *pano = g_work + 800;
+    uint8_t *ttl = load_cmp("fight/fighters/planettl.cmp"), *pan = load_cmp("fight/fighters/planetpa.cmp");
+    uint8_t *ch = load_cmp("fight/fighters/planetch.cmp"), *font = load_cmp("fight/fonts/grnfont.cmp");
+    static uint8_t tbuf[0x3c00];             /* 0xa441c: a szövegmező, 320x48, 0xa5 háttérrel */
+    memset(tbuf, 0xa5, sizeof tbuf);
+    cls(); flip();
+    pal_from(g_work, 0x100); pal_apply();
+    int sel = 0;
+    for (int i = 0; i < 9; i++) if (ORDER[i] == def) sel = i;
+    int fighter = ORDER[sel];
+    float zoom_t = 0.35f, zoom = 5.0f, cx = 0, cy = 0, cz = 0;      /* 0xa4434, 0xa443c, 0xa4440.. */
+    sfx_stop_all();
+    sfx_bank_load(1, "planets");
+    uint32_t now = fe_time();
+    term_init(0x1d, 4, now, 0x9b4e);
+    if (font) term_goto(tbuf, font, 0, 0, g_pdesc[sel]);
+    g_deb[0] = g_deb[1] = 0;
+    int res = 0;
+    (void)any_key();
+    while (!res && !g_quit) {
+        now = fe_time();
+        /* ---- 0x17739: bemenet ---- */
+        uint8_t k = menu_key();
+        if (k >= 0xcb) {
+            if (k < 0xcc || (k > 0xcc && k < 0xce)) {
+                if (sel < 8) {
+                    int dir = k < 0xcc ? 1 : -1;
+                    do { sel += dir; if (sel > 7) sel = 0; if (sel < 0) sel = 7; } while (g_beaten >> ORDER[sel] & 1);
+                    sfx_play(1, 1);
+                    memset(tbuf, 0xa5, sizeof tbuf);
+                    if (font) term_goto(tbuf, font, 0, 0, g_pdesc[sel]);
+                }
+            } else if (k == 0xd0 && sel < 8) {
+                if (zoom_t < 3.35f) zoom_t += 0.5f;
+                if (zoom_t > 3.35f) zoom_t = 3.35f;
+            }
+        } else if (k == 0x39) { res = ORDER[sel] + 1; sfx_play(1, 1); }
+        else if (k == 200 && sel < 8) {
+            if (zoom_t > 0.35f) zoom_t -= 0.5f;
+            if (zoom_t < 0.35f) zoom_t = 0.35f;
+        }
+        if (key_hit(1)) { res = -1; sfx_play(1, 1); }
+        fighter = ORDER[sel];
+        int act = ACTOR[sel], mi = 14 - act;
+        float tx = mi < g_npm ? g_pc[mi][0] : 0, ty = mi < g_npm ? g_pc[mi][1] : 0, tz = mi < g_npm ? g_pc[mi][2] : 0;
+        float f = (float)g_step * 0.075f;
+        if (f > 1) f = 1;
+        zoom += (zoom_t - zoom) * f;
+        cx += (tx - cx) * f; cy += (ty - cy) * f; cz += (tz - cz) * f;
+        float r = sqrtf(cx * cx + cz * cz), th = 0;
+        if (fabsf(cz) != 0) {
+            th = atanf(cx / cz);
+            if (cz < 0) th += -3.14159265f;
+            th = (th - 1.5707963f) * 360.0f / 6.2831853f;
+        }
+        for (int i = 0; i < 10; i++) rot[i] += (float)g_step * SPEED[i];
+        th += rot[act];
+        /* kamera: T(r, cy, zoom) * RotY(th) (0x38af4, 0x39b14) */
+        float c = cosf(th / 57.29578f), s = sinf(th / 57.29578f);
+        float R[3][3] = { { c, 0, -s }, { 0, 1, 0 }, { s, 0, c } };
+        float cam[3] = { r * c + zoom * s, cy, -r * s + zoom * c };
+        /* ---- rajz: panoráma (0x157f5: 11 sorral lejjebb, a tetején kitöltés), jelenet, rátétek ---- */
+        int off = ((int)lroundf(-th)) % 640;
+        if (off < 0) off += 640;
+        memset(g_screen, pano[0], 12 * 320);
+        for (int y = 12; y < SCR_H; y++) {
+            const uint8_t *src = pano + (y - 11) * 640;
+            for (int x = 0; x < SCR_W; x++) g_screen[y * 320 + x] = src[(x + off) % 640];
+        }
+        memset(g_screen + 199 * 320, 0, 320);
+        planets_render(rot, vis, cam, R);
+        if (ttl) blit0(g_screen + 0x7bf, ttl, 200, 200, 0xe);
+        if (pan) blit0(g_screen + 0x2d00 * 4, pan, 0x140, 0x140, 0x36);
+        if (ch) {
+            blit0(g_screen + 0xc096, ch + fighter * 0x28, 0x28, 0x188, 0x20);
+            blit0(g_screen + 0x1a64 * 4, ch + 0x168, 0x20, 0x188, 0x20);
+        }
+        if (font) {
+            int done = term_type(font, tbuf, now);
+            blit0(g_screen + 0xbe43, tbuf, 0xe8, 0x140, 0x28);
+            term_glow(g_screen + 0xbe43, done, 0xf0);
+        }
+        flip();
+        frame_step(now);
+    }
+    free(ttl); free(pan); free(ch); free(font);
+    cls(); flip();
+    sfx_stop_all();
+    return res;
+}
+
+/* ------------------------------------------------------------------ */
+/*  A felső szintű állapotgép (0x1d915)                                 */
+/* ------------------------------------------------------------------ */
+void dosfe_init(const DosFeHost *host)
+{
+    H = *host;
+    if (!g_work) g_work = calloc(1, WORK_SIZE);
+    const char *shot = getenv("FX_DOSFE_SHOT");
+    if (shot && *shot) {
+        g_test = 1;
+        g_test_limit = getenv("FX_DOSFE_FRAMES") ? atoi(getenv("FX_DOSFE_FRAMES")) : 300;
+    }
+    if (getenv("FX_DOSFE_STATE")) g_state = (int)strtol(getenv("FX_DOSFE_STATE"), NULL, 0);
+}
+
+static void ladder_init(void)               /* 0x1d53e */
+{
+    static const uint8_t ORDER[9] = { 7, 6, 2, 5, 3, 8, 4, 1, 9 };
+    memcpy(g_ladder, ORDER, 9);
+    g_lad_pos = 0;
+}
+
+static void fight_req(DosFeFight *out, int demo)
+{
+    memset(out, 0, sizeof *out);
+    out->p1 = g_fighter[0]; out->p2 = g_fighter[1];
+    out->cpu1 = !(g_humans & 1); out->cpu2 = !(g_humans & 2);
+    out->demo = demo;
+    out->level = -1;
+    out->hc[0] = out->hc[1] = -1;
+}
+
+/* a bolygó felrobbanása (px%d.brp) az "explode" hanggal */
+static void planet_video(int fighter, int skippable)
+{
+    char nm[64];
+    sfx_stop_all();
+    sfx_bank_load(1, "explode");
+    g_vid_sfx = 1;
+    snprintf(nm, sizeof nm, "fight/video/px%d.brp", fighter);
+    play_video(nm, 0, skippable, 0);
+    sfx_stop_all();
+}
+
+/* az egy játékos mód következő meccse: az ellenfél a sorrend szerint (0x1e1c9).
+ * TODO: a bolygóképernyő (0x16f11), ahol a játékos választhat a még le nem győzöttek közül */
+static int ladder_next(DosFeFight *out)
+{
+    music_stop();
+    if (g_ladder[g_lad_pos] == g_fighter[0] && ++g_lad_pos > 8) g_lad_pos = 8;
+    g_fighter[1] = g_ladder[g_lad_pos];
+    int pick = getenv("FX_NOPLANETS") ? -1 : planet_screen(g_ladder[g_lad_pos] - 1);   /* 0x16f11 */
+    if (pick > 0) g_fighter[1] = pick;
+    vs_screen();                            /* 0x236d8 */
+    g_humans = 1;
+    fight_req(out, 0);
+    out->arena = g_fighter[1];
+    out->cont = g_credits[0] > 0 ? 1 : 0;   /* 0x1e5xx: kredit nélkül nincs folytatás-képernyő */
+    g_phase = 1;
+    return DOSFE_FIGHT;
+}
+
+int dosfe_run(int result, DosFeFight *out)
+{
+    static int intro_n;                     /* 0x9707e: a bemutató utáni videó sorszáma */
+    int cont = result > 0 && (result & DOSFE_RES_CONT);       /* a vesztes a folytatást választotta */
+    if (result > 0) result &= ~DOSFE_RES_CONT;
+    for (;;) {
+        if (g_quit) return DOSFE_QUIT;
+        switch (g_state) {
+        case 9:                             /* logók */
+            play_video("fight/video/gte.brp", 0, 1, 1);
+            if (g_quit) break;
+            show_picture("fight/front/gtecopy.cmp", 2);
+            play_video("fight/video/argonaut.brp", 0, 1, 1);
+            g_state = 0xb;
+            break;
+        case 0xb:                           /* bevezető */
+        case 0x21:
+            sfx_stop_all();
+            sfx_bank_load(1, "welcome");
+            g_vid_sfx = 1;
+            play_video("fight/video/kw_1.brp", 0, 1, 2);
+            wait_until(fe_time() + PIT_SEC);
+            music_play(2);
+            play_video("fight/video/cuts.brp", 0, 1, 1);
+            g_state = 0xd;
+            break;
+        case 0xc:
+        case 0xd:
+            g_phase = 0;
+            music_play(2);
+            if (title_menu() < 0) return DOSFE_QUIT;
+            break;
+        case 0xe:                           /* bemutató harc. TODO: előtte a harcos ismertetője (0x1c194), utána a rekordtábla (0x1cf93) */
+            if (g_phase == 0) {
+                g_demo_p1 = (g_demo_p1 + 1) & 7;
+                int keep0 = g_fighter[0], keep1 = g_fighter[1], hum = g_humans;
+                g_fighter[0] = g_demo_p1 + 1;
+                g_fighter[1] = (rand() & 7) + 1;
+                g_humans = 0;
+                fight_req(out, 1);
+                out->arena = (rand() & 0xf) == 7 ? 0 : g_fighter[0];
+                out->level = 7;
+                g_fighter[0] = keep0; g_fighter[1] = keep1; g_humans = hum;
+                g_phase = 1;
+                return DOSFE_FIGHT;
+            }
+            g_phase = 0;
+            g_state = 0xd;
+            if (result != DOSFE_RES_ABORT) {    /* a bemutató végigment: a soron következő videó */
+                static const char *const V[10] = {
+                    "intro1", "intro2", "intro3", "intro4", "intro5", "intro6", "intro7", "intro8", "credits", "argonaut" };
+                char nm[64];
+                snprintf(nm, sizeof nm, "fight/video/%s.brp", V[intro_n % 10]);
+                play_video(nm, 0, 1, 0);
+                if (intro_n % 10 == 9) intro_n += 2;
+                intro_n = (intro_n + 1) % 10;
+            }
+            result = DOSFE_RES_NONE;
+            break;
+        case 0xf:                           /* beállítások. TODO: 0x22dda */
+            g_state = 0xd;
+            break;
+        case 0x14:                          /* egy játékos. TODO: bolygóképernyő (az ellenfél választása), rekordok */
+            if (g_phase == 0) {
+                g_credits[0] = g_credits[1] = 4;
+                music_play(3);
+                if (select_1p() || g_quit) { g_state = 0xd; break; }
+                g_humans = 1;
+                ladder_init();
+                g_beaten = 1u << (g_fighter[0] - 1);
+                g_lad_wins = 0;
+                return ladder_next(out);
+            }
+            if (result == DOSFE_RES_P2 && cont) {   /* vereség után folytatás: egy kredit, újra ugyanaz az ellenfél */
+                g_credits[0]--;
+                result = DOSFE_RES_NONE; cont = 0;
+                return ladder_next(out);
+            }
+            g_phase = 0;
+            if (result == DOSFE_RES_P1) {       /* az ellenfél vesztett: felrobban a bolygója, jön a következő */
+                if (++g_lad_wins < 8) {
+                    planet_video(g_fighter[1], 1);
+                    g_beaten |= 1u << (g_fighter[1] - 1);
+                    while (g_lad_pos < 8 && (g_beaten & (1u << (g_ladder[g_lad_pos] - 1)))) g_lad_pos++;
+                    result = DOSFE_RES_NONE;
+                    return ladder_next(out);
+                }
+                sfx_stop_all();                 /* mind a nyolc ellenfél legyőzve */
+                sfx_bank_load(1, "youw");
+                g_vid_sfx = 1;
+                play_video("fight/video/win.brp", 0, 0, 0);
+                play_video("fight/video/pxan.brp", 0, 0, 0);
+                g_state = 0x20;
+            } else if (result == DOSFE_RES_P2) {  /* a játékos vesztett, és nem folytatja: a saját bolygója robban fel */
+                if (g_lad_wins < 6) planet_video(g_fighter[0], 0);
+                else {
+                    sfx_stop_all();
+                    sfx_bank_load(1, "youl");
+                    g_vid_sfx = 1;
+                    play_video("fight/video/lose.brp", 0, 0, 0);
+                    char nm[64];
+                    snprintf(nm, sizeof nm, "fight/video/px%d.brp", g_fighter[0]);
+                    play_video(nm, 0, 0, 0);
+                }
+                g_state = 0xd;
+            } else g_state = 0xd;
+            result = DOSFE_RES_NONE;
+            break;
+        case 0x15:                          /* két játékos. TODO: a meccs előtti képernyő (0x236d8) */
+            if (g_phase == 1) {             /* meccs után: a vesztes folytatása már megvolt a harctéren (0x2c680) */
+                g_phase = 0;
+                if (result == DOSFE_RES_P1 || result == DOSFE_RES_P2) {
+                    g_keep[0] = g_keep[1] = 0;
+                    stats_update(result == DOSFE_RES_P1 ? 0 : 1);
+                    stats_screen();
+                    if (!cont) g_state = 0xd;       /* a vesztes nem folytatja: vissza a főmenübe */
+                } else g_state = 0xd;
+                result = DOSFE_RES_NONE; cont = 0;
+                break;
+            }
+            if (g_phase == 0 && g_champ_reset) { g_champ = -1; g_streak = 0; g_champ_reset = 0; }
+            music_play(3);
+            if (select_2p() || g_quit) { g_state = 0xd; break; }
+            g_humans = 3;
+            vs_screen();                    /* 0x236d8 */
+            fight_req(out, 0);
+            out->arena = g_fighter[1];
+            out->hc[0] = g_hc[0]; out->hc[1] = g_hc[1];
+            out->cont = 3;
+            g_phase = 1;
+            return DOSFE_FIGHT;
+        case 0x20:                          /* befejezés: CD 31. TODO: rekord-névbeírás (0x311d8) */
+            music_play(0x1f);
+            music_stop();
+            g_lad_wins = 0; g_lad_pos = 0;
+            g_state = 0xd;
+            cls(); flip();
+            play_video("fight/video/credits.brp", 0, 1, 0x3c);
+            break;
+        case 0x16:                          /* torna. TODO: 0x19ceb és társai */
+        default:
+            g_state = 0xd;
+            break;
+        }
+    }
+}

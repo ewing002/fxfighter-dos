@@ -162,3 +162,61 @@ int ui_round_digit_x(int d, int *x0, int *x1)
     if (d < 0 || d > 9) return 0;
     *x0 = c[d][0]; *x1 = c[d][1]; return 1;
 }
+
+/* ------------------------------------------------------------------ */
+/* DOS: boutgfx/<név>.cmp. A méreteket a FIGHT.EXE rajzoló hívásai adják (0x13a48(cél, forrás, szélesség, sorhossz,
+ * magasság), a cél a 320 széles képernyő); a kirajzoló a 0 értékű pixeleket kihagyja (a kicsomagoló -1-et von le). */
+static const struct { const char *n; int w, h; } DOS_IMG[] = {
+    { "panel", 268, 44 },    { "continue", 174, 24 }, { "draw", 172, 46 },  { "fight", 180, 46 },
+    { "ringout", 252, 40 },  { "round", 130, 28 },    { "suddeath", 180, 64 }, { "timeover", 230, 32 },
+    { "youlose", 226, 32 },  { "youwin", 194, 32 },   { "winner", 188, 36 }, { "timer", 264, 24 },
+    { "ko", 138, 44 },       { "rndnumbr", 284, 52 }, { "combo", 79, 34 },   { "pause", 192, 32 } };
+#define NDOS (int)(sizeof DOS_IMG / sizeof *DOS_IMG)
+static Sprite g_dos[NDOS];
+static float  g_dsx, g_dsy;
+
+void ui_load_bout_dos(const Pac *pac, const Rgb *pal)
+{
+    for (int i = 0; i < NDOS; i++) {
+        if (g_dos[i].ok) glDeleteTextures(1, &g_dos[i].tex);
+        memset(&g_dos[i], 0, sizeof g_dos[i]);
+        char path[64]; size_t sz, usz;
+        snprintf(path, sizeof path, "fight/boutgfx/%s.cmp", DOS_IMG[i].n);
+        const uint8_t *d = pac_get(pac, path, &sz);
+        uint8_t *px = d ? cmp_decode(d, sz, &usz) : NULL;
+        int h = DOS_IMG[i].h;
+        if (px && usz < (size_t)DOS_IMG[i].w * h) h = (int)(usz / (size_t)DOS_IMG[i].w);
+        if (px && h > 0) g_dos[i] = make_sprite(px, DOS_IMG[i].w, h, DOS_IMG[i].w, pal, 0, 0);
+        free(px);
+    }
+}
+
+const Sprite *ui_dos(const char *name)
+{
+    for (int i = 0; i < NDOS; i++) if (!strcmp(DOS_IMG[i].n, name)) return g_dos[i].ok ? &g_dos[i] : NULL;
+    return NULL;
+}
+
+void ui_begin_dos(int w, int h)
+{
+    ui_begin(w, h);                 /* 640x480 virtuális, 4:3 doboz */
+    g_dsx = 2.0f; g_dsy = 2.4f;     /* 320x200 -> 640x480 */
+    glScalef(g_dsx, g_dsy, 1);
+}
+
+void ui_draw_sub(const Sprite *s, int sx, int sy, int sw, int sh, float x, float y)
+{
+    if (!s || !s->ok || sw <= 0 || sh <= 0) return;
+    float tw = (float)s->w / s->u1, th = (float)s->h / s->v1;
+    float u0 = (float)sx / tw, u1 = (float)(sx + sw) / tw, v0 = (float)sy / th, v1 = (float)(sy + sh) / th;
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, s->tex);
+    glColor4f(1, 1, 1, 1);
+    glBegin(GL_QUADS);
+    glTexCoord2f(u0, v0); glVertex2f(x, y);
+    glTexCoord2f(u1, v0); glVertex2f(x + (float)sw, y);
+    glTexCoord2f(u1, v1); glVertex2f(x + (float)sw, y + (float)sh);
+    glTexCoord2f(u0, v1); glVertex2f(x, y + (float)sh);
+    glEnd();
+    glDisable(GL_TEXTURE_2D);
+}

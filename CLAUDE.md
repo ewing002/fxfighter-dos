@@ -1,9 +1,31 @@
-# FX Fighter Turbo – nyílt port
+# FX Fighter (DOS) – nyílt port, a Turbo port forkja
 
 ## Cél
-Az eredeti Windows-os FX Fighter Turbo újraírása modern rendszerre. Új C/SDL2 kód fut az eredeti `FIGHT.PAC` adatain. A dokumentáció és a felhasználóval folytatott kommunikáció magyar nyelvű.
+A DOS-os FX Fighter (1995) natív újraírása modern rendszerre. A kód a `D:\ai\visszaforditasok\Fx Fighter Win\port`
+(FX Fighter Turbo) port forkja (`dos` ág; a Turbo repó a `turbo` távoli tároló, javítások `git cherry-pick`-kel jöhetnek át).
+Az új C/SDL2 kód az eredeti DOS-os adatokon fut: a játék gyökérmappáján (benne a `FIGHT\` mappa és a `FIGHT.EXE`), nincs `FIGHT.PAC`.
+A dokumentáció és a felhasználóval folytatott kommunikáció magyar nyelvű.
 
-## Hol tart most
+**A DOS-os állapot, az összevetés és a teendők: `docs/DOS.md`.** Az alábbi „Hol tart most” rész és a technikai tudnivalók
+nagy része a Turbóból öröklött: a benne lévő `0x4xxxxx` címek a Turbo `FIGHT.EXE`-re vonatkoznak, a DOS-os EXE-ben nem érvényesek.
+
+## DOS: hol tart most
+- **Kész:** laza fájlos betöltés (`pac_open` mappát is elfogad), anyagok a DOS EXE-ből (`src/dos_materials.h`, `tools/gen_dos_mats.py`),
+  paletta és háttér a `pic%d.cmp`-ből (`dos_pic_split`), palettabankok 0-tól (`g_bank0`), mind a 9 harcos és 10 aréna, a harc fut.
+  A menük helyett egyből harc indul (`g_dos` → `g_debug_fight`).
+- **Kész:** HUD a DOS EXE szerint (`draw_hud_dos`), a kicsomagoló −1-es eltolása (`cmp_dos_bias`).
+- **Kész:** zene Ogg Vorbisból (`music/trackNN.ogg`, libvorbisfile statikusan), harcban a DOS-os sáv (`3·aréna + 1`).
+- **Kész:** a DOS-os menük váza (`src/dosfe.c`: szoftveres 320×200-as képpuffer, az eredeti állapotgép `0x1d915`) és a főmenü (`0x17fd4`).
+  Kész a DOS-os videólejátszás is (8 bites BRPP: PAL8/RLEF/RLED/AVCF/ALCD; logók, bevezető, bolygórobbanások, záróvideók) és a két harcosválasztó.
+  Kész a folytatás (a harctéren, `dcont_*` a `main.c`-ben) és a két játékos statisztika (`stats_screen`).
+  Kész a bolygóképernyő (3D, szoftveres raszterezés, `planet_screen`) és a meccs előtti VS-képernyő (`vs_screen`).
+- **Hiányzik:** beállítások, rekordtábla és névbeírás, harcos-ismertető, torna;
+  a DOS EXE-ből kinyert táblák (most a Turbóé fut).
+- **Visszafejtés:** Ghidra fej nélkül (`D:\ai\workdir\Fx Fighter\tools\ghidra_dos.bat`, szkriptek: `tools/ghidra/`), dekompilált kód:
+  `D:\ai\workdir\Fx Fighter\decomp\fight_dos_decomp.c`; fordítás: `D:\ai\workdir\Fx Fighter\tools\build.sh [copy]`. Részletek: `docs/DOS.md`, „Menük”.
+- DOS EXE: `tools/le.py` (LE-betöltő, fixupokkal; lapos kép bázisa `0x10000`).
+
+## Turbo (öröklött): hol tart most
 - **Kész:** asset-betöltés (modellek, textúrák, arénák, animációk), harcmotor (ütések, blokk, dobás, ugrás, ringből kiesés, körök, időzítő), hang (CD-zene MP3-ban, ASF-effektek, bankok, bemondó), 3D kamera az EXE-ből visszafejtett paraméterekkel, HUD az eredeti sprite-okkal, főmenü, betöltőkép, karakter- és arénaválasztó, VS-képernyő, 3 körös meccs, 1 játékos létra (az eredeti sorrendtábla), gépi ellenfél (az eredeti AI, `0x425892`), kontrollertámogatás, OPTIONS menü nehézségi szinttel, mentett beállítások.
 - **Nincs élőben kipróbálva:** igazi Windowson és igazi kontrollerrel. A tesztek Linuxon, Xvfb-ben és headless szimulátorral futottak.
 
@@ -14,6 +36,7 @@ Az eredeti Windows-os FX Fighter Turbo újraírása modern rendszerre. Új C/SDL
 - `src/ui.[ch]` – a harc 2D sprite-jai (boutgfx), 640×480 virtuális képernyő
 - `src/sprfx.[ch]` – sprite-effektek (`fight/sfx/*.slb`): blokk-szikra, vér, mozdulat-effektek, teleport
 - `src/main.c` – renderelés, kamera, menük, meccslogika, bemenet, opciók
+- `src/dosfe.[ch]` – a DOS-os menük (szoftveres képpuffer, főmenü, állapotgép); `src/dos_materials.h` – a DOS EXE anyagai
 - `src/fe3d.[ch]` – a 3D front end: jelenet-assetek és a szkript-bájtkód a `FIGHT.EXE`-ből (készül, lásd `docs/FRONTEND.md`)
 - `src/fe3d_gl.[ch]` – a 3D front end renderelője (háttér, két párhuzamos oldalnézet, fő perspektivikus nézet)
 - `src/fe3d_vm.[ch]` – a 3D front end szkript-VM-je (az eredeti bájtkódot futtatja; teszt: `tests/fevm.c`)
@@ -32,6 +55,14 @@ Az eredeti Windows-os FX Fighter Turbo újraírása modern rendszerre. Új C/SDL
 Az EXE-ben való kereséshez használt cím-táblázat a `docs/ROADMAP.md` alján van.
 
 ## Fordítás és futtatás
+- **DOS-os adatok ezen a gépen:** a CD-kép (`..\01 Fx Fighter.iso`) kicsomagolva a `D:\ai\workdir\Fx Fighter\iso\` mappában
+  (benne `FIGHT\` és `FIGHT.EXE`). A program első paramétere ez a mappa (a régi `FIGHT.PAC` helyett), vagy a program
+  maga keresi a saját mappájában, eggyel/kettővel feljebb, illetve egy `game\` almappában.
+- **Kész build:** `D:\ai\compiled\Fx Fighter\` (exe, `SDL2.dll`, mellette a `FIGHT\` mappa, a `FIGHT.EXE` és a `music\trackNN.ogg`;
+  ez utóbbit a `tools/copy_dos_music.py ".." "D:/ai/compiled/Fx Fighter/music"` másolja a CD-rip OGG-fájljaiból).
+- **Teszt (rejtett ablak, hang nélkül):**
+  `SDL_AUDIODRIVER=dummy FX_AUTOTEST=1 FX_PREFDIR="D:/ai/workdir/Fx Fighter/pref" ./build-win/fxfighter.exe "D:/ai/workdir/Fx Fighter/iso" --p1 1 --p2 3 --ticks 130 --screenshot out.ppm`;
+  szimulátor: `./build-win/fs.exe "D:/ai/workdir/Fx Fighter/iso" 1 2 4000 7`.
 - **Linux:** `mkdir -p build && cd build && cmake .. && make`
 - **Windows (MinGW keresztfordítás, SDL2 2.30.9):**
   ```
@@ -46,8 +77,8 @@ Az EXE-ben való kereséshez használt cím-táblázat a `docs/ROADMAP.md` aljá
   export PATH=/c/msys64/mingw64/bin:$PATH
   mkdir -p build-win
   gcc -O2 -std=c11 -Dmain=SDL_main -I/c/msys64/mingw64/include/SDL2 \
-    src/main.c src/assets.c src/fight.c src/audio.c src/ui.c src/fe3d.c src/fe3d_gl.c src/fe3d_vm.c src/video.c src/sprfx.c \
-    -L/c/msys64/mingw64/lib -lmingw32 -lSDL2main -lSDL2 -lopengl32 -mwindows -o build-win/fxfighter.exe
+    src/main.c src/assets.c src/fight.c src/audio.c src/ui.c src/fe3d.c src/fe3d_gl.c src/fe3d_vm.c src/video.c src/sprfx.c src/dosfe.c \
+    -L/c/msys64/mingw64/lib -lmingw32 -lSDL2main -lSDL2 -Wl,-Bstatic -lvorbisfile -lvorbis -logg -Wl,-Bdynamic -lopengl32 -mwindows -o build-win/fxfighter.exe
   gcc -O2 -Isrc tests/fightsim.c src/fight.c src/assets.c -lm -o build-win/fs.exe
   gcc -O2 -Isrc tests/fecheck.c src/fe3d.c src/assets.c -lm -o build-win/fecheck.exe
   gcc -O2 -Isrc tests/fevm.c src/fe3d_vm.c src/fe3d.c src/assets.c -lm -o build-win/fevm.exe
