@@ -687,7 +687,12 @@ static int select_1p(void)
         if (done || g_quit) break;
         uint32_t now = fe_time();
         sel_strip(strip, 0xa2, s->cur);
-        s->in = raw_input(0);
+        s->in = raw_input(0);                   /* egy játékos módban bármelyik eszköz vezérel: a nyilak (P2) is */
+        {
+            unsigned o = raw_input(1);
+            if (o & (IN_FWD | IN_BACK)) o ^= IN_FWD | IN_BACK;          /* a P2 bal/jobb a menükben fel van cserélve */
+            s->in |= o;
+        }
         if (key_hit(1)) { cls(); flip(); ret = 1; break; }
         if (!s->ok) {
             if (s->cur == s->target) {
