@@ -613,6 +613,7 @@ static void resolve_hit(Fight *f, int i)
         start_move(f, i ^ 1, f->hit_react[i]);
         if (dir < 3) push_apart(f, i ^ 1, 0.1f * (float)(dir + 1));
         if (rec(v, v->sp)->op != 0xff) {           /* a reakció első rekordja nem 0xff: sebződik */
+            f->acombo[i] = was_react ? f->acombo[i] + 1 : 0;   /* DOS 0x29e..: a támadó kombó-számlálója */
             float k = v->fi ? v->fi->stun_k : 3.f;
             if (!was_react) { v->combo = 0; v->stun += k * (float)dmg; v->health -= dmg; }
             else {
@@ -1151,6 +1152,9 @@ void fight_reset(Fight *f)
     f->winner = -1;
     f->ko_reason = 0;
     f->round_age = 0;
+    memset(f->acombo, 0, sizeof f->acombo); memset(f->acombo_shown, 0, sizeof f->acombo_shown);
+    memset(f->acombo_t, 0, sizeof f->acombo_t); memset(f->acombo_slide, 0, sizeof f->acombo_slide);
+    memset(f->acombo_phase, 0, sizeof f->acombo_phase);
     f->ox = 0; f->oy = 0; f->ang = 1.5707963f;      /* line along world +Y, a8280/4 = -1 / +1 */
     if (f->ring_half <= 0) f->ring_half = 5.04f;
     for (int i = 0; i < 2; i++) {
@@ -1174,6 +1178,25 @@ void fight_reset(Fight *f)
     for (int i = 0; i < 2; i++) start_move(f, i, MOVE_STAND);
     f->last_gap = f->p[1].s - f->p[0].s;
     for (int i = 0; i < 2; i++) track_pelvis(f, i, 1);
+}
+
+/* DOS (0x166b7): a lezárult kombó kijelzése a támadó oldalán; a csúszás 0..18 sor (a kijelzés y = 15 + min(csúszás, 18)) */
+static void combo_tick(Fight *f, int i)
+{
+    if (!f->p[i ^ 1].in_react && f->acombo[i] > 0) {       /* az áldozat már nem reagál: a kombó lezárult */
+        f->acombo_shown[i] = f->acombo[i]; f->acombo[i] = 0;
+        f->acombo_t[i] = 100; f->acombo_slide[i] = 0; f->acombo_phase[i] = 0;
+        if (getenv("FX_COMBOTRACE")) printf("combo P%d: %d találat\n", i + 1, f->acombo_shown[i] + 1);
+    }
+    if (f->acombo_shown[i] <= 0) return;
+    if (--f->acombo_t[i] < 0) { f->acombo_shown[i] = 0; return; }
+    int *s = &f->acombo_slide[i], *ph = &f->acombo_phase[i];
+    if (*ph == 0) { if (++*s > 50) { *s = 50; *ph = 1; } }
+    else if (*ph == 1 && *s - 1 > 14) { --*s; }
+    else {
+        if (*ph == 1) *ph = 2;
+        if (*ph == 2) { if (--*s < 0) { *s = 0; *ph = 3; } }
+    }
 }
 
 void fight_tick(Fight *f)
@@ -1208,6 +1231,7 @@ void fight_tick(Fight *f)
     }
     resolve_hit(f, 0);
     resolve_hit(f, 1);
+    if (f->dos) { combo_tick(f, 0); combo_tick(f, 1); }
 
     /* advance animation + root motion (0x445f16) */
     for (int i = 0; i < 2; i++) {

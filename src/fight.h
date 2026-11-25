@@ -156,6 +156,9 @@ typedef struct {
     int    hit_pending[2], hit_damage[2], hit_zone[2], hit_dir[2];
     int    hit_react[2];   /* DOS: a találat kiválasztott reakciója (fdetect.c a találat pillanatában választ) */
     int    dos;            /* a DOS-os FIGHT.EXE szabályai (találat-táblák az áldozat mozdulatának osztálya szerint, combo-jelző) */
+    /* DOS kombószámláló (a támadónként): 0xb818c = a jelenlegi kombó találatai az első után, 0xb8194 = a kijelzett (lezárult) kombó,
+     * 0xb8174 = a kijelzés hossza (100 tick), 0xa4372 = a csúszás helye, 0xa43c4 = a fázis (0 be, 1 megáll, 2 ki, 3 kész) */
+    int    acombo[2], acombo_shown[2], acombo_t[2], acombo_slide[2], acombo_phase[2];
     int    hit_part[2];    /* c6f00: the victim's body part the hit landed on (bone group of the effect) */
     /* sprite effect requests for the front end (0x44c666, at most 4 per frame): player, bone group
      * (row of 0x4aa510, -2 = the fighter's floor position), effect id of the .slb libraries */

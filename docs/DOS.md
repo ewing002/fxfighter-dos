@@ -109,10 +109,21 @@ A port 320×200-as koordinátákban rajzol, 4:3-ra nyújtva (`ui_begin_dos`).
 | `youwin` / `youlose` | 194×32 / 226×32 | (64,128) / (48,128) | |
 | `pause` | 192×32 | (64,90) | `0x2dd53` |
 | `continue` | 174×24 | (43,64) | `0x2cb01`; a port még nem használja |
-| `combo` | 79×34 lap | P1 x=24, P2 x=220, y = 15 + animáció | `0x16543`: két 8 px-es számjegy + felirat (70 px); a port még nem rajzolja |
+| `combo` | 79×34 lap | P1 x=24, P2 x=220, y = 15 + animáció | `0x16543`: két 8 px-es számjegy + felirat (70 px); kész (`draw_combo_dos`) |
 | óra (perc:mp) | `timer` jelek | (250, 170), (296, 170) | `0x16480`, külön módban (`0xa49c0`/`0xa49c4`); a port nem rajzolja |
 
-A nem használt képekhez (DRAW, SUDDEATH, CONTINUE, kombószámláló) a megfelelő játékmenet-ág is kell; ezek a menükkel együtt jönnek.
+A nem használt képekhez (DRAW, SUDDEATH, CONTINUE) a megfelelő játékmenet-ág is kell; ezek a menükkel együtt jönnek.
+
+### Kombószámláló (`0x166b7`, `0x16543`; kész: `combo_tick` a `fight.c`-ben, `draw_combo_dos` a `main.c`-ben)
+- Támadónként: a `0xb818c` a jelenlegi kombó találatai az első után; a sebző találat, ha az áldozat már reagált, +1, különben 0
+  (`resolve_hit`, DOS ág). Amikor az áldozat már nem reagál, a kombó lezárul: a kijelzett érték (`0xb8194`) a számláló, a megjelenített
+  szám = a találatok száma (+1), a kijelzés hossza 100 tick (`0xb8174`).
+- A csúszás (`0xa4372`, fázis `0xa43c4`): 0..50 fölfelé, megáll, majd visszacsúszik 14-ig, aztán kicsúszik; a kirajzolt sor 15 + min(csúszás, 18),
+  20 fölött a panel alá van vágva. A port 1 csúszási egységet tesz egy tickenként (a DOS-os lépés `0x982f6`, ezt nem ellenőriztük).
+- Teszt: `FX_COMBOTRACE=1` kiírja a lezárult kombókat (`combo P1: 2 találat`), `FX_COMBOSTOP=<n>` a képernyőkép-módban n tick
+  után, amikor a számláló látszik, készít képet.
+- Nyitott: a „TOP TEN BEST COMBOS” lista (`0x1ce64`) még a fix kezdőértékeket mutatja; a `0xa185` / `0xa186` rekordok (harcosonkénti
+  legjobb kombó) követése hiányzik, a lista rendezett beszúrása a rekordtáblával együtt jön.
 
 ## Zene (kész a harci részre)
 - A CD-lejátszás MSCDEX-en át (int 2Fh, `0x1510`): `0x33690(meghajtó, sáv)` indít, `0x3378c` újraindítja, ha véget ért

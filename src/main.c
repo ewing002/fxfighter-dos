@@ -748,6 +748,20 @@ static void dos_msg(const char *name, float x, float y)
     if (s) ui_draw_sub(s, 0, 0, s->w, s->h, x, y);
 }
 
+/* DOS (0x16543 draw_combo): a kombószámláló a támadó oldalán (P1 x = 24, P2 x = 220), 8 px-es számjegyek és a COMBO felirat;
+ * a sor a 15 + csúszás helyen, 20 fölött levágva (a panel alá csúszik be) */
+static void draw_combo_dos(const Sprite *s, int i)
+{
+    int n = g_fight.acombo_shown[i] + 1;             /* DOS: a kijelzett érték + 1 (a találatok száma) */
+    int y = 15 + (g_fight.acombo_slide[i] < 18 ? g_fight.acombo_slide[i] : 18), skip = y < 20 ? 20 - y : 0;
+    int rows = 12 - skip;
+    if (rows <= 0) return;
+    int x = i ? 220 : 24, dy = y < 20 ? 20 : y;
+    ui_draw_sub(s, ((n / 10) % 10) * 8, skip, 8, rows, x, dy);
+    ui_draw_sub(s, (n % 10) * 8, skip, 8, rows, x + 8, dy);
+    ui_draw_sub(s, 0, 12 + skip, 70, rows, x + 0x12, dy);
+}
+
 static void draw_hud_dos(int w, int h)
 {
     ui_begin_dos(w, h);
@@ -755,6 +769,8 @@ static void draw_hud_dos(int w, int h)
     const Sprite *pan = ui_dos("panel");
     ui_draw_sub(pan, 0, 0, 134, 24, 2, 3);                 /* a keret két fele */
     ui_draw_sub(pan, 134, 0, 134, 24, 184, 3);
+    for (int i = 0; i < 2; i++)                             /* a kombószámláló a támadó oldalán */
+        if (g_fight.acombo_shown[i] > 0) { const Sprite *cb = ui_dos("combo"); if (cb) draw_combo_dos(cb, i); }
     for (int i = 0; i < 2; i++) {
         const Player *p = &g_fight.p[i];
         int id = g_f[i].id;
@@ -3290,6 +3306,7 @@ int main(int argc, char **argv)
                 if (t % 6 == 0) g_fight.p[0].in = (unsigned)rand() & 0x3f;
             }
             fight_tick(&g_fight); match_tick(); camera_step(0); fx_tick(); g_fight.nsnd = 0;
+            { static int cshown; if (getenv("FX_COMBOSTOP") && (g_fight.acombo_shown[0] > 0 || g_fight.acombo_shown[1] > 0) && ++cshown >= atoi(getenv("FX_COMBOSTOP"))) break; }
             { static int after; if (getenv("FX_CAMSTOP") && g_cm_p2set && ++after >= atoi(getenv("FX_CAMSTOP"))) break; }   /* teszt: kép a 2. harcos mozdulat-kamerája után */
             if (getenv("FX_STUCK"))       /* teszt: egy harcos sokáig ugyanabban az állapotban (mozdulat, rekord, képkocka) */
                 for (int i = 0; i < 2; i++) {
