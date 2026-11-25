@@ -171,6 +171,8 @@ void fight_tick(Fight *f);                         /* one FIGHT_HZ tick */
 const AniFrame *player_frame(const Player *pl);
 const char *player_move_name(const Player *pl);
 int player_move_cam(const Player *pl);
+/* DOS (0x26d79): a fej billenése fokban (az ellenfél mellkasa magasabban: fel, lejjebb: le, kétszeresen; legfeljebb −20 fokig) */
+float fight_head_turn(const Fight *f, int i);
 
 /* world placement of fighter i: floor position, height and yaw (degrees) of the
  * fighter-local frame (models look down local -Y). */

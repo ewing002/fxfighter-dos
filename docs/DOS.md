@@ -25,6 +25,7 @@ A Turbo repó `turbo` néven távoli tárolóként van beállítva, a közös gi
 | Háttér | `pic%d.cmp`: RAW kép („mhwanh”, 32 B fejléc: BE szélesség, magasság, színszám) + 768 B RGB paletta + 640×200 | 640×200 nyers | `dos_pic_split` |
 | HUD | `boutgfx/<név>.cmp` nyers képek, a méretük és a helyük a kódban, 320×200-as képernyőre | `boutgfx/*.pix` | `draw_hud_dos`, `ui_load_bout_dos` |
 | Menük | 2D képernyők (`front/*.cmp`, `fighters/planets*`) | 3D szkript-VM | **hiányzik** (`fe3d*` nem használható) |
+| Fejkövetés | `0x26d79`: harc közben a koponya (14. csont) az X-tengely körül többletforgást kap: (az ellenfél mellkasa − a sajátja) magasság · 28,64 fok; lefelé kétszeres (kivéve a földön, 0x15. bájt & 0x3f = 3), legfeljebb −20 fok; a mozdulat 0x19. bájtjának 0x20 bitje kikapcsolja. Az alkalmazás: `0x2d5xx` (a csont X-forgásához adva) | nincs | kész: `fight_head_turn`, `ani_bone_matrix_x`, `Pose.head` |
 | Sprite-effektek | nincsenek (`sfx/*.slb` nincs), így nincs teleport sem: a harcosok a kör elejétől látszanak | | kimarad (`g_tele = 0`) |
 | Kör eleji kamera | `0x2a77f`: a `0x99f5b` táblából (forgás, szög a függőlegestől, távolság, sebesség) az 1. körben a 0. vagy 1. (felülről, 30 egység magasról), a többiben a 2–6. közül véletlenül; innen ereszkedik a megszokott nézetbe | a Turbóban a teleport takarja | kész: `camera_step` (`s_intro`), a port `ease` függvényével (lépésenként a különbség / sebesség) |
 | Videók (`.brp`) | BRPP 1-es verzió | 2-es verzió | nincs ellenőrizve |

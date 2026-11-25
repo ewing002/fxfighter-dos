@@ -641,7 +641,7 @@ static void gl_mult_br(float m[4][3])
 }
 
 /* A fighter pose: animation frame + world placement (floor position, height, yaw). */
-typedef struct { const AniFrame *fr; float wx, wy, wz, yaw; float sx, sy; int flash; } Pose;
+typedef struct { const AniFrame *fr; float wx, wy, wz, yaw; float sx, sy; int flash; float head; } Pose;   /* head: DOS fejkövetés (fok) */
 
 static Pose viewer_pose(const Fighter *f, float side)
 {
@@ -667,6 +667,7 @@ static Pose game_pose(int i)
     float pel[3]; fight_joint(&g_fight, i, 7, pel);
     p.sx = pel[0]; p.sy = pel[1];
     p.flash = g_fight.p[i].hit_flash;
+    if (g_dos && g_fight.winner < 0) p.head = fight_head_turn(&g_fight, i);   /* 0x26d79: csak harc közben (0x9a1e4 == 0) */
     return p;
 }
 
@@ -681,7 +682,8 @@ static void draw_fighter(const Fighter *f, Pose p)
     int nb = f->nparts < ANI_MAX_BONES ? f->nparts : ANI_MAX_BONES;
     for (int b = 0; b < nb; b++) {
         float m[4][3];
-        ani_bone_matrix(p.fr, b, m);
+        if (b == 14 && p.head != 0) ani_bone_matrix_x(p.fr, b, m, p.head * 0.01745329f);   /* a koponya (DOS fejkövetés) */
+        else ani_bone_matrix(p.fr, b, m);
         glPushMatrix();
         gl_mult_br(m);
         draw_model(&f->parts[b], f->tex, b);

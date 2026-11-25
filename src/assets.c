@@ -508,11 +508,13 @@ static void m_mul33(float out[4][3], float a[4][3], float b[4][3])
 /* Reconstructed from FIGHT.EXE @ 0x445f16:
  *   RotateZ((255-b1)<<8); PostRotateX((255-b0)<<8); PostRotateY((255-b2)<<8);
  *   T = ((s8)b3, (s8)b5, (s8)b4) * 406  (16.16 fixed) */
-void ani_bone_matrix(const AniFrame *f, int bone, float m[4][3])
+void ani_bone_matrix(const AniFrame *f, int bone, float m[4][3]) { ani_bone_matrix_x(f, bone, m, 0); }
+
+void ani_bone_matrix_x(const AniFrame *f, int bone, float m[4][3], float extra_rx)
 {
     const uint8_t *b = f->bone[bone];
     const float k = 6.28318530718f / 65536.0f;
-    float rx = (float)((255 - b[0]) << 8) * k;
+    float rx = (float)((255 - b[0]) << 8) * k + extra_rx;
     float rz = (float)((255 - b[1]) << 8) * k;
     float ry = (float)((255 - b[2]) << 8) * k;
     float a[4][3], t[4][3];

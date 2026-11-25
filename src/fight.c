@@ -124,6 +124,18 @@ int player_move_cam(const Player *p)
 
 static const MoveDef *cur_move(const Player *p) { return &CUR(p)->moves[p->move]; }
 
+float fight_head_turn(const Fight *f, int i)
+{
+    const MoveDef *md = cur_move(&f->p[i]);
+    if (md->flags & 0x20) return 0;                /* a mozdulat 0x19. bájtjának 0x20 bitje: nincs fejkövetés */
+    float a[3], b[3];
+    fight_joint(f, i, 15, a); fight_joint(f, i ^ 1, 15, b);   /* a két mellkas magassága (0x295a5(.., 0xf)) */
+    float t = (b[2] - a[2]) * 28.636364f;          /* 0x91093 */
+    if (t < 0 && (md->stance & 0x3f) != 3) t *= 2.0f;
+    if (t < -20.0f) t = -20.0f;
+    return t;
+}
+
 /* ================================================================== */
 /*  Sound events (FUN_00435eb4)                                        */
 /* ================================================================== */

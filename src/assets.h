@@ -105,6 +105,8 @@ void ani_free(AniSet *a);
 /* Builds the 4x3 row-vector BRender matrix for one bone of a frame.
  * Result layout: m[row][col], rows 0..2 rotation, row 3 translation. */
 void ani_bone_matrix(const AniFrame *f, int bone, float m[4][3]);
+/* ugyanaz, az X-tengely körüli forgáshoz adott többlettel (radián; DOS: a koponya fejkövetése, 0x2d5xx) */
+void ani_bone_matrix_x(const AniFrame *f, int bone, float m[4][3], float extra_rx);
 #define ANI_UNIT (406.0f / 65536.0f)
 
 #endif
