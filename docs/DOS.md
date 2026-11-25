@@ -55,6 +55,21 @@ A Turbo repó `turbo` néven távoli tárolóként van beállítva, a közös gi
 
 ## Teendők (javasolt sorrend)
 1. **Táblák és konstansok** a DOS EXE-ből: reakciók, ütésvonalak, kamera, AI, létra, ugrás, játékfrekvencia (a Turbo 48 Hz-e itt is áll-e).
+   Eddigi ellenőrzés (`tables.h` értékei a FIGHT.EXE-ben, `tools/le.py`-val):
+   - `REACT_NORMAL` (128 × i16): **azonos**, a DOS EXE 0x98418-tól.
+   - `REACT_BLOCK` (128 × i16): **azonos**, a DOS EXE 0x98618-tól.
+   - `REACT_BLOCK_ALL` (128 × i16): **azonos** a DOS EXE 0x98818-as táblájával. `COMBO_SCALE`: **azonos** (0x99a83).
+   - **A találat (fdetect.c, `0x2990e`) a DOS-ban más, kész a portban (`f->dos`, `src/dos_tables.h`, `tools/gen_dos_tables.py`):** a reakciótáblát és a
+     vizsgált testrészek listáját az áldozat mozdulatának osztálya (a mozdulat 0x16. bájtja, 0–3) és az állapotrekord műveleti kódja (0xff / 0xfd / 0xfe / más)
+     választja; 11 tábla (0x98418-tól 0x200-anként; a Turbo három táblája a 0. osztályé), 11 lista (0x99a18..; a 2. osztályéból a fej, 14 hiányzik).
+     A testrészek sorban: az átfedőnél a magasság (0,4 / 1,0 alatt) adja a zónát, és ha arra a táblában nincs reakció, a következő testrész jön.
+     A 0xfe (a Turbóban sérthetetlen) itt egy csupa nulla táblát kap. A combo-jelző (`0xa4980`, a Turbóban a `REACT_MOVE` tábla) itt: minden új mozdulat törli,
+     a sebző találat beállítja; a sebződés feltétele a reakció első rekordjának műveleti kódja ≠ 0xff (a Turbóban < 0xfa). Kábulás: a stun 75 fölött, ha az
+     áldozat (már a reakció-mozdulatában) nem a földön van (osztály ≠ 3).
+   - A `REACT_MOVE` táblát a DOS nem használja (a 0x93787-es egyezés véletlen). `VICTIM_PARTS` = a 0. osztály listája.
+   - `LIMB_SETS`: a DOS-ban nincs ilyen tábla, a mozdulat 0x14. bájtja közvetlenül a támadó testrész (0–15, `0x295a5` / `0x2955c`); a port
+     `LIMB_SETS` 0–15. sora pontosan ezt adja (a DOS-os mozdulatokban 16–23 nem fordul elő).
+   - Hátra van: a kamera-előbeállítások, a létratábla, az AI.
 2. **Menük** (lásd „Menük”): a DOS-os videókodekek (logók, bevezető, harcosválasztó előnézete), harcosválasztók, bolygóképernyő (3D),
    torna.
 3. **Színezés**: kész a DOS-os anyagértékekkel és fényiránnyal (lásd az összevető táblát); a csillanás színe (most 127) tipp,

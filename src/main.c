@@ -1132,6 +1132,7 @@ static void restart_fight(void)
     fight_set_arena(&g_fight, &g_arena.fi);
     g_fight.land_half = g_arena.land_half;
     g_fight.ringouts = g_ringouts;
+    g_fight.dos = g_dos;
     fight_reset(&g_fight); floor_anim_reset(&g_arena);
     g_yaw_ofs = 0;
     /* the match's sprite libraries (0x433350) and the teleport of the fighters entering (0x44cd7c:
@@ -1410,6 +1411,7 @@ static void cfg_apply(void)
     g_fight.handicap[0] = g_cfg.hc[0]; g_fight.handicap[1] = g_cfg.hc[1];
     g_fight.tick_pit = speed_pit(g_cfg.speed);
     g_fight.ring_guard = g_cfg.ring_guard;
+    g_fight.dos = g_dos;                        /* a DOS-os találat-szabályok (fight.c, fdetect.c) */
     g_fight.input_buffer = g_cfg.input_buffer;
     keys_apply();
 }

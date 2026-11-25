@@ -4,6 +4,7 @@
  */
 #include "fight.h"
 #include "tables.h"
+#include "dos_tables.h"
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -305,7 +306,7 @@ static void start_move_t(Fight *f, int i, int m, int owner)
     }
     p->last_fwd = root_fwd(p);
     set_mode_from_op(f, i, rec(p, p->sp)->op, 1);
-    p->in_react = m < 128 && REACT_MOVE[m];
+    p->in_react = f->dos ? 0 : (m < 128 && REACT_MOVE[m]);   /* DOS (0x25c1e): minden új mozdulat törli, a találat állítja be */
     unsigned op0 = rec(p, p->sp)->op;
     if (op0 < 0xcc || op0 > 0xce) p->mash = 0;     /* break-free count survives only into another 0xcc..0xce move */
     fighter_sound(f, i, ms->moves[m].sound);
@@ -383,6 +384,36 @@ static int hit_test(Fight *f, int i, int damage, int dir)
      * check of a move is merged with a zero box - kept as the original does it. */
     if (a->have_prev_box) { HitBox prev = a->prev_raw; a->prev_raw = box; box_merge(&box, &prev); }
     a->have_prev_box = 1;
+    if (f->dos) {                                  /* DOS fdetect.c (0x2990e): a tábla és a testrész-lista az áldozat mozdulatának
+                                                    * osztályától (0x16. bájt) és az állapotrekord műveletétől függ; az a testrész talál,
+                                                    * amelyikhez a magassága szerint van reakció (különben a következő jön) */
+        Player *v = &f->p[i ^ 1];
+        unsigned vop = rec(v, v->sp)->op;
+        if (vop < 0xd3) vop = 0;
+        int cls = cur_move(v)->cls, k = vop == 0xff ? 1 : vop == 0xfd ? 2 : vop == 0xfe ? 3 : 0;
+        if (cls > 3) cls = 0;
+        const unsigned char *parts = DOS_PARTS[DOS_SEL[cls][k][0]];
+        const short *tab = DOS_REACT[DOS_SEL[cls][k][1]];
+        int any = 0;
+        for (int n = 0; n < 12 && parts[n] != 0x10; n++) {
+            part_box(f, i ^ 1, parts[n], &b);
+            if (!boxes_overlap(&box, &b)) continue;
+            any = 1;
+            int zone = b.c[2] < 0.4f ? 2 : (b.c[2] < 1.0f ? 1 : 0);
+            int idx = (dir & 3) | (zone << 5) | ((md->stance & 0xc0) >> 3) | (v->health - damage < 1 ? 4 : 0);
+            if (!tab[idx & 127]) continue;
+            f->hit_pending[i] = 1;
+            f->hit_damage[i] = damage;
+            f->hit_dir[i] = dir & 3;
+            f->hit_zone[i] = zone;
+            f->hit_part[i] = parts[n];
+            f->hit_react[i] = tab[idx & 127];
+            if (getenv("FX_TRACE"))
+                fprintf(stderr, "HIT P%d %s -> part %d zone %d dmg %d react %d (cls %d op %x)\n", i + 1, md->name, parts[n], zone, damage, f->hit_react[i], cls, vop);
+            return 1;
+        }
+        return any;
+    }
     for (int k = 0; k < 9; k++) {
         part_box(f, i ^ 1, VICTIM_PARTS[k], &b);
         if (boxes_overlap(&box, &b)) {
@@ -564,6 +595,30 @@ static void resolve_hit(Fight *f, int i)
     if (!f->hit_pending[i]) return;
     f->hit_pending[i] = 0;
     Player *a = &f->p[i], *v = &f->p[i ^ 1];
+    if (f->dos) {                                  /* DOS (0x29df1..): a reakció már ki van választva */
+        int dmg = f->hit_damage[i], dir = f->hit_dir[i];
+        int was_react = v->in_react;
+        start_move(f, i ^ 1, f->hit_react[i]);
+        if (dir < 3) push_apart(f, i ^ 1, 0.1f * (float)(dir + 1));
+        if (rec(v, v->sp)->op != 0xff) {           /* a reakció első rekordja nem 0xff: sebződik */
+            float k = v->fi ? v->fi->stun_k : 3.f;
+            if (!was_react) { v->combo = 0; v->stun += k * (float)dmg; v->health -= dmg; }
+            else {
+                float sc = COMBO_SCALE[v->combo];
+                v->stun += k * sc * (float)dmg;
+                v->health -= (int)(sc * (float)dmg);
+                if (++v->combo > 19) v->combo = 19;
+            }
+            if (v->health < 0) v->health = 0;
+            v->hit_flash = 8;
+            v->in_react = 1;                       /* 0xa4980 = -1 */
+        }
+        int type = cur_move(a)->stance >> 6;       /* 0x2a125..: kábulás (75 fölött, nem a földön), a vonal elfordulása */
+        if (v->stun > 75.f && v->health > 0) { v->stun = 0; if (cur_move(v)->cls != 3) start_move(f, i ^ 1, MOVE_DAZE); }
+        if (type == 1 || type == 2) rotate_line_around(f, i, -(float)(dmg << 7) * 6.2831853f / 65536.0f);
+        process_events(f, i ^ 1);
+        return;
+    }
     if ((cur_move(v)->stance & 0x3f) == 8) return;
     unsigned vop = rec(v, v->sp)->op;
     const short *table = REACT_NORMAL;

@@ -154,6 +154,8 @@ typedef struct {
     struct { uint8_t bank, index; } snd[32];
     /* pending hits produced during event processing */
     int    hit_pending[2], hit_damage[2], hit_zone[2], hit_dir[2];
+    int    hit_react[2];   /* DOS: a találat kiválasztott reakciója (fdetect.c a találat pillanatában választ) */
+    int    dos;            /* a DOS-os FIGHT.EXE szabályai (találat-táblák az áldozat mozdulatának osztálya szerint, combo-jelző) */
     int    hit_part[2];    /* c6f00: the victim's body part the hit landed on (bone group of the effect) */
     /* sprite effect requests for the front end (0x44c666, at most 4 per frame): player, bone group
      * (row of 0x4aa510, -2 = the fighter's floor position), effect id of the .slb libraries */
