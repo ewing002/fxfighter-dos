@@ -277,6 +277,29 @@ Az 1 játékos módban a győzelmek száma `0x96879`, a legyőzöttek bitjei `0x
   bal/jobb léptet, ütés választ; a harmadik betű után kész; Esc: nem kerül be).
 - Teszt: `FX_DOSFE_STATE=0x22` (rekordképernyő; `FX_DOSFE_HI=1`: kétszer, így a második a lista), `0x23` (névbeírás, `FX_DOSFE_TIME` másodperc).
 
+### Torna (`0x19ceb` és társai; kész, a fa és az eredménylista közelítésekkel)
+- Kész: **regisztráció** (`tour_register`, `0x19ceb`; `front/register.cmp`, REGISTRATION felirat a `0x11b20` betűlapról a (100,4) pontra). Két terminál a kép
+  mezőibe írva: fent a középső keretben a névlista (`0x3f88`, 14 × 9 jel, a képernyőn a (112,48) ponton), lent az utasítás (`0xb740`, a (32,144) ponton). **Figyelem:**
+  a dekompilátor `g_screen + n` kifejezései dword-mutató aritmetikák (n × 4 bájt), a `(int)g_screen + n` bájtos. Legfeljebb 8 név, 6 jellel (betű, szám; a scan kód → jel
+  tábla `0x939c8`); Backspace töröl, Delete az egész nevet; üres név (Enter): vége, a hiányzó helyeket „CPU n” nevű gépiek töltik fel 0,5 mp-enként 4-ig vagy
+  8-ig, 2 mp múlva kész. A játékos rekord 0x12 bájt: név[9], harcos (+9), ember-jelző (+10).
+- Kész: a harcosválasztás (az emberek az egyjátékos választóval, a gépiek véletlen, páronként különböző harcost kapnak).
+- Kész: **a párosítás és a meccsek** (`tour_setup`, `tour_advance`, `tour_report`). A `0x96e8d` csomópontlista 12 meccs (8 játékosnál; 4-nél a 0–3. csak a
+  játékosok helye): 0–3 nyitó, 4 és 5 az első kör vesztesei, 6 és 7 az első kör nyertesei, 8 a 7–8., 9 az 5–6., 10 a 3–4. helyért, 11 a döntő. A „nyertes ágú” (0x80)
+  meccs a gyerekei nyerteseit (`+0x10`), a másik a veszteseit (`+0x11`) játszatja; az eredmény a csomópontban marad (nyertes, vesztes). Játékosnál a `0x19a39` véletlen
+  sorsolása; 4 játékosnál a 6., 7. meccs gyerekei (0–3) tartják a játékosokat, a 8., 9. kimarad (nincs két résztvevője). A kihagyás szabálya: csak az a meccs
+  megy, amelyiknek mindkét résztvevője megvan. Az ember az 1. oldalra kerül; az aréna a 2. harcosé; folytatás nincs. A gépi–gépi meccs is lejátszódik. Esc: vissza a főmenübe.
+- Kész: **a fa képernyője** (`tour_bracket`, `0x1aaec` / `0x1a378`): a `tree.cmp` 640 széles panoráma, 320 széles ablakkal görgetve (a 4 meccsből álló oldalak helye:
+  scroll −62, 74, 250, 386; egy meccs három doboza: x = 30/110/78, 182/262/214, 342/422/390, y = 110/110/42, az oldal a lejátszott meccsek száma mod 4 szerint),
+  rajta az arcképek (`tree_fg.cmp` `0x1aef`, 40 × 32), a harcos neve zárójelben és a játékos neve a terminál betűivel; az eredmény után a nyertes keret pirosra, a vesztes
+  szürkére színeződik (a keretek paletta-elemei 0x80–0x8b); a fedőréteg a cím (N. ROUND), az oldalsávok és az alsó sáv a meccs nevével. Az eredetiben gombnyomásig áll.
+  Közelítés: a görgetés tempója (40 képkocka), a 0xaa.. pontos időzítése nincs kiolvasva.
+- Kész: **a végeredmény** (`tour_result`, `0x1b4fb`, `0x1b21e`): 1–2. a döntő, 3–4. a 3–4. meccs, 5–6., 7–8.; soronként a helyezés, az arckép, a név és a három meccs
+  (W/L, nyert körök, az ellenfél). Közelítés: a port lapozza a 4 soros oldalakat, az eredeti folyamatosan görget; a háttér a lap tetejének ismételt sávja.
+- Teszt: `FX_DOSFE_STATE=0x16` + `FX_DOSFE_INPUT` (a regisztráció, a választó gombjai), `FX_DOSFE_TOURAUTO=1` nem vár gombra; `FX_DOSFE_STATE=0x27` egy kitalált torna végeredménye
+  (`FX_DOSFE_TOURN=4|8`). A naplóban: `tour: match n (k of m played)`, `tour: result [...]`.
+- Teszt: `FX_DOSFE_STATE=0x25` a regisztráció; a gombokhoz `FX_DOSFE_INPUT="10:K1e 40:K1c"` (K + PC scan kód hexában).
+
 ### Vezérlés
 - Billentyűzet: a harc gombjai; Space / Enter = az 1. játékos ütése, Esc = vissza.
 - Kontroller (az 1. a P1, a 2. a P2): d-pad vagy bal kar; A / X / Start = ütés (választás), Y = rúgás; B / Back = Esc (`pump` a `dosfe.c`-ben).

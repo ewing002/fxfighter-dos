@@ -102,6 +102,7 @@ static void test_script(void)
                         g_script_in[pl] |= b;
                     }
             } else if (len == 3 && !strncmp(c, "ESC", 3) && g_test_frames == t) g_script_esc = 1;
+            else if (c[0] == 'K' && g_test_frames == t) g_keys[strtol(c + 1, NULL, 16) & 0xff] |= 0x11;   /* K<hex scan kód>: egy billentyű lenyomása */
         }
         p = c + len;
     }
@@ -532,6 +533,8 @@ static int g_credits[2] = { 4, 4 };         /* 0x9a1de: ennyiszer folytathat a j
 /* ------------------------------------------------------------------ */
 /*  Teljes képernyős videó (0x1bdec)                                    */
 /* ------------------------------------------------------------------ */
+static const uint8_t *g_csheet;             /* a 0x96880 betűkészlet lapja (alapból a 0xfde0, a regisztrációnál 0x11b20) */
+static void ctext(int x, int y, const char *s, int colour);
 static int cfg_blink(void) { return (fe_time() >> 14 & 0x1f) < 0xf; }     /* a kijelölt pont villog */
 static int g_vid_sfx;                       /* 0x9707b: a következő videó elején szóljon az 1-es bank 1-es hangja */
 
@@ -1532,6 +1535,138 @@ static int info_screen(int fighter)
 }
 
 /* ------------------------------------------------------------------ */
+/*  Torna (0x19ceb): regisztráció. Legfeljebb 8 játékos nevét kell      */
+/*  billentyűzettel beírni (6 jel), üres név: vége; a hiányzó helyeket   */
+/*  CPU n nevű gépiek töltik fel 4-ig vagy 8-ig                         */
+/* ------------------------------------------------------------------ */
+typedef struct { char name[10]; uint8_t fighter, human; } TPlayer;     /* 0x12 bájt (0x96d25) */
+static TPlayer g_tp[8];
+
+static const uint8_t KEYCHAR[0x3a] = {      /* 0x939c8: PC scan kód -> jel */
+    [2] = '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', [0xe] = 8,
+    [0x10] = 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', [0x1c] = 13,
+    [0x1e] = 'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', [0x2c] = 'Z', 'X', 'C', 'V', 'B', 'N', 'M', [0x39] = ' ' };
+
+typedef struct { uint8_t *buf; int cols, rows, col, row; } Term2;     /* a 0x96cc4.. és 0xa4782.. változók egyszerű másolata */
+
+static void t2_cell(Term2 *t, const uint8_t *font, int idx)           /* egy 8x8-as jel a kurzor helyére */
+{
+    blit0(t->buf + t->col * 8 + t->row * 0xa00, font + (idx / 0x28) * 0xa00 + (idx % 0x28) * 8, 8, 0x140, 8);
+}
+static void t2_newline(Term2 *t)
+{
+    t->col = 0;
+    if (t->row < t->rows) t->row++;
+    else blit0(t->buf, t->buf + 0xa00, t->cols << 3, 0x140, t->rows * 8 + 8);
+}
+static void t2_str(Term2 *t, const uint8_t *font, const char *s)      /* 0x19416 */
+{
+    t2_cell(t, font, 0);
+    for (; *s; s++) {
+        unsigned c = (uint8_t)*s - 0x20u;
+        if (c == 0x5c) t2_newline(t);
+        else { t2_cell(t, font, (int)c); t->col++; }
+    }
+}
+static void t2_put(Term2 *t, const uint8_t *font, int ch)             /* 0x1923c */
+{
+    if (!ch) return;
+    if (ch == 8) { t2_cell(t, font, 0); t->col--; t2_cell(t, font, 0); return; }
+    if (ch == '|') { t2_cell(t, font, 0); t2_newline(t); return; }
+    t2_cell(t, font, ch - 0x20); t->col++;
+}
+static void t2_cursor(Term2 *t, const uint8_t *font, uint32_t now)    /* 0x1981a */
+{
+    if ((now / 0x1369d) & 2) blit0(t->buf + t->col * 8 + t->row * 0xa00, font + 0x1478, 8, 0x140, 8);
+    else t2_cell(t, font, 0);
+}
+
+/* a regisztrált játékosok száma (4 vagy 8), 0: Esc */
+static int tour_register(void)
+{
+    static const uint8_t *dummy;
+    (void)dummy;
+    load_into(g_work, 0x1f720, "fight/front/register.cmp");
+    music_play(3);
+    const uint8_t *font = g_work + 0xfd20;
+    pal_from(g_work, 0x100);
+    memcpy(g_screen, g_work + 800, 0x3e30 * 4);
+    g_csheet = g_work + 0x11b20;            /* a REGISTRATION felirat betűi */
+    ctext(100, 4, "REGISTRATION", 0);
+    g_csheet = NULL;
+    pal_apply();
+    memset(g_tp, 0, sizeof g_tp);
+    for (int i = 0; i < 8; i++) g_tp[i].fighter = 0, g_tp[i].human = 1;
+    Term2 a = { g_work + 0xb740, 0x20, 4, 0, 0 }, b = { g_work + 0x3f88, 0xe, 9, 0, 0 };
+    t2_cell(&a, font, 0);
+    t2_str(&a, font, "    PLEASE ENTER YOUR NAMES||  ENTER A BLANK NAME TO FINISH");
+    blit0(g_screen + 0x2d08 * 4, a.buf, 0x100, 0x140, 0x20);   /* g_screen az eredetiben dword-mutató */
+    t2_str(&b, font, "1: ");
+    b.col = 3; b.row = 0;
+    int cur = 0, len = 0, mode = 0, res = 0, cpu = 1;
+    uint32_t t = fe_time(), now = t, timer = t;
+    (void)any_key();
+    while (!res && !g_quit) {
+        if (mode == 0) {
+            for (int sc = 1; sc < 0xff; sc++) {
+                if (!key_hit(sc)) continue;
+                if (sc == 1) continue;                           /* az Esc lent van kezelve */
+                if (sc == 0xd3) {                                /* Delete: a név törlése */
+                    char l[16]; snprintf(l, sizeof l, "%d:         ", cur + 1);
+                    b.col = 0; b.row = cur; t2_str(&b, font, l);
+                    b.col = 3; len = 0; g_tp[cur].name[0] = 0;
+                    continue;
+                }
+                int c = sc < 0x3a ? KEYCHAR[sc] : 0;
+                if (!c) continue;
+                if (c == 8) { if (!len) c = 0; else len--; g_tp[cur].name[len] = 0; }
+                else if (c == 13) {
+                    g_tp[cur].name[len] = 0; g_tp[cur].human = 1;
+                    if (!len) mode++;                            /* üres név: vége, a gépiek jönnek */
+                    else if (cur < 7) {
+                        cur++; len = (int)strlen(g_tp[cur].name);
+                        char l[16]; snprintf(l, sizeof l, "%d: ", cur + 1);
+                        b.col = 0; b.row = cur; t2_str(&b, font, l);
+                        t2_str(&b, font, g_tp[cur].name);
+                    } else { mode = 2; cur = 8; timer = now + 0x246666; }
+                    c = 0;
+                } else if (c == ' ') c = 0;
+                else if (len < 6) g_tp[cur].name[len++] = (char)c, g_tp[cur].name[len] = 0;
+                else c = 0;
+                if (c) t2_put(&b, font, c);
+            }
+            if (cur < 8) { b.row = cur; b.col = 3 + len; t2_cursor(&b, font, now); }
+        } else if (mode == 1) {
+            if ((int32_t)(timer - now) < 0) {
+                if ((cur & 3) == 0 && cur != 0) { mode++; timer = now + 0x246666; }
+                else {
+                    int ok;
+                    do {
+                        snprintf(g_tp[cur].name, sizeof g_tp[cur].name, "CPU %d", cpu);
+                        ok = 1;
+                        for (int k = 0; k < cur; k++) if (!strcmp(g_tp[k].name, g_tp[cur].name)) ok = 0;
+                        cpu++;
+                    } while (!ok);
+                    g_tp[cur].human = 0;
+                    char l[24]; snprintf(l, sizeof l, "%d: %s", cur + 1, g_tp[cur].name);
+                    b.col = 0; b.row = cur; t2_str(&b, font, l);
+                    cur++;
+                    timer = now + 0x91999;
+                }
+            }
+        } else if ((int32_t)(timer - now) < 0) res = 1;
+        blit0(g_screen + 0xf1c * 4, b.buf, 0x70, 0x140, 0x48);
+        if (key_hit(1)) res = -1;
+        flip();
+        wait_until(t);
+        t += 0x4da7;
+        now = fe_time();
+    }
+    cls(); flip();
+    return res > 0 ? cur : 0;
+}
+
+/* ------------------------------------------------------------------ */
 /*  Meccs előtti képernyő (0x236d8): front/seltvs.cmp, a két harcos      */
 /*  videója és neve, 3 mp vagy gombnyomásig                             */
 /* ------------------------------------------------------------------ */
@@ -1859,9 +1994,10 @@ static const uint8_t CFONT_W[65] = {
     8,10,10,8,10,10,10,7,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,
     10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,8 };
 
+
 static void ctext(int x, int y, const char *s, int colour)    /* 0x1f42a a 0x96880 betűkészlettel */
 {
-    const uint8_t *sheet = g_work + 0xfde0;
+    const uint8_t *sheet = g_csheet ? g_csheet : g_work + 0xfde0;
     for (; *s; s++) {
         unsigned c = (uint8_t)*s;
         if (c < 0x20 || c > 0x60) continue;
@@ -2222,6 +2358,268 @@ static int ladder_next(DosFeFight *out)
     return DOSFE_FIGHT;
 }
 
+/* ------------------------------------------------------------------ */
+/*  Torna: a párosítás (0x19a39, a 0x96e8d.. csomópontlista), a fa      */
+/*  képernyője (0x1aaec, 0x1a378), a meccsek sorrendje (0x1ec19..) és a   */
+/*  végeredmény (0x1b4fb)                                               */
+/*                                                                     */
+/*  A lista 12 meccs (8 játékosnál; 4-nél a 0. és 1. meccsek csak a      */
+/*  játékosok helyei): 0..3 nyitó, 4, 5 az első kör vesztesei, 6, 7 az   */
+/*  első kör nyertesei, 8 a 7-8., 9 az 5-6., 10 a 3-4. helyért, 11 a      */
+/*  döntő. A "nyertes ágú" meccs (0x80) a gyerekei nyerteseit, a másik a  */
+/*  vesztesei játszatja egymással.                                      */
+/* ------------------------------------------------------------------ */
+typedef struct { int ch[2]; int wb; int leaf; int name8, name4; int w, l; } TMatch;
+static TMatch g_tm[12];
+static int g_tn, g_tslot[8], g_tcec, g_tcur;              /* játékosok száma, a helyek (0x19a39), lejátszott meccsek (0x96cec), a mostani meccs */
+static const int T_ORDER8[12] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 };
+static const int T_ORDER4[6] = { 6, 7, 8, 9, 10, 11 };
+static struct { int opp, own, oppw, valid; } g_trec[8][3];        /* 0x96d31: játékosonként a meccsek (az ellenfél, a saját és az ellenfél nyert köre) */
+int dosfe_wins[2];                          /* az utolsó meccs körei (a main.c tölti) */
+
+static void tour_setup(int n)               /* 0x19a39 */
+{
+    static const int CH[12][2] = { {0,0}, {0,0}, {0,0}, {0,0}, {0,1}, {2,3}, {0,1}, {2,3}, {4,5}, {4,5}, {6,7}, {6,7} };
+    static const int WB[12] = { 1, 1, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1 };
+    static const int N8[12] = { 0, 0, 0, 0, 2, 2, 1, 1, 3, 4, 5, 6 }, N4[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 6 };
+    g_tn = n; g_tcec = 0;
+    for (int m = 0; m < 12; m++) {
+        g_tm[m].ch[0] = CH[m][0]; g_tm[m].ch[1] = CH[m][1]; g_tm[m].wb = WB[m]; g_tm[m].leaf = m < 4 ? 2 * m : -1;
+        g_tm[m].name8 = N8[m]; g_tm[m].name4 = N4[m]; g_tm[m].w = g_tm[m].l = -1;
+    }
+    int used[8] = { 0 };
+    for (int i = 0; i < n; i++) {           /* véletlen sorsolás */
+        int pos = rand() % n;
+        while (used[pos]) pos = (pos + 1) % n;
+        g_tslot[pos] = i; used[pos] = 1;
+    }
+    memset(g_trec, 0, sizeof g_trec);
+    for (int i = n; i < 8; i++) g_tslot[i] = -1;
+}
+
+static int tour_part(int m, int side)       /* a meccs egyik résztvevője (-1: még nincs) */
+{
+    const TMatch *t = &g_tm[m];
+    if (g_tn == 8 && t->leaf >= 0) return g_tslot[t->leaf + side];
+    int c = t->ch[side];
+    if (g_tn == 4 && c < 4) return g_tslot[c];
+    return t->wb ? g_tm[c].w : g_tm[c].l;
+}
+
+static int tour_playable(int m) { return tour_part(m, 0) >= 0 && tour_part(m, 1) >= 0; }
+
+static int tour_list(int idx) { return g_tn == 8 ? T_ORDER8[idx] : T_ORDER4[idx]; }
+static int tour_count(void) { return g_tn == 8 ? 12 : 6; }
+
+static int tour_next_idx(int from)          /* a következő lejátszható meccs a listában */
+{
+    for (int i = from; i < tour_count(); i++) if (g_tm[tour_list(i)].w < 0 && tour_playable(tour_list(i))) return i;
+    return -1;
+}
+
+static int g_tswap;                         /* a mostani meccsen felcserélődött a két oldal (az ember az 1. oldalra kerül) */
+
+static void tour_report(int winner_side, int ia)    /* a 0x1f2f8 utáni könyvelés; winner_side: 0 = a g_fighter[0] oldala nyert */
+{
+    TMatch *t = &g_tm[tour_list(ia)];
+    int a = tour_part(tour_list(ia), 0), b = tour_part(tour_list(ia), 1);
+    int ws = winner_side ^ g_tswap;
+    int w = ws ? b : a, l = ws ? a : b;
+    t->w = w; t->l = l;
+    int wa = g_tswap ? dosfe_wins[1] : dosfe_wins[0], wb = g_tswap ? dosfe_wins[0] : dosfe_wins[1];
+    int k = g_tcec / (g_tn >> 1);           /* a kör száma (0x19b22) */
+    if (k > 2) k = 2;
+    g_trec[a][k].opp = b; g_trec[a][k].own = wa; g_trec[a][k].oppw = wb; g_trec[a][k].valid = 1;
+    g_trec[b][k].opp = a; g_trec[b][k].own = wb; g_trec[b][k].oppw = wa; g_trec[b][k].valid = 1;
+    g_tcec++;
+}
+
+/* ---- a fa képernyője ---- */
+static uint8_t *g_tpan;                     /* a panoráma (tree.cmp, 640 x 200) */
+static float g_tscroll = -320;              /* 0x9706d */
+
+static void tglyphs(uint8_t *dst, int stride, const uint8_t *font, int x, int y, const char *s)   /* 8x8-as jelek (a terminál betűi) */
+{
+    for (; *s; s++, x += 8) {
+        unsigned c = (uint8_t)*s - 0x20u;
+        if (c >= 0x5c) continue;
+        const uint8_t *g = font + (c / 0x28) * 0xa00 + (c % 0x28) * 8;
+        for (int r = 0; r < 8; r++)
+            for (int i = 0; i < 8; i++)
+                if (g[r * 320 + i] && x + i >= 0 && x + i < 640) dst[(y + r) * stride + x + i] = g[r * 320 + i];
+    }
+}
+
+static void tpic(uint8_t *dst, int stride, const uint8_t *sheet, int idx, int x, int y)       /* 40 x 32 arckép */
+{
+    const uint8_t *src = sheet + (idx >> 2) * 0x2800 + (idx & 3) * 40;
+    for (int r = 0; r < 32; r++) memcpy(dst + (y + r) * stride + x, src + r * 320, 40);
+}
+
+/* a 4 meccsből álló oldal a panorámára (0x1a378); pos = a meccs helye az oldalon */
+static void tnode(int ia, int pos, const uint8_t *sheet, const uint8_t *font)
+{
+    static const int SC[4] = { -62, 74, 250, 386 };
+    static const int X[4][3] = { { 30, 110, 78 }, { 182, 262, 214 }, { 342, 422, 390 }, { 494, 574, 526 } };
+    static const int Y[3] = { 110, 110, 42 };
+    static const int COL[4][3] = { { 0x80, 0x81, 0x82 }, { 0x83, 0x84, 0x85 }, { 0x86, 0x87, 0x88 }, { 0x89, 0x8a, 0x8b } };
+    (void)SC;
+    int m = tour_list(ia);
+    int p[3] = { tour_part(m, 0), tour_part(m, 1), g_tm[m].w };
+    for (int s = 0; s < 3; s++) {
+        int x = X[pos][s], y = Y[s];
+        char b[40];
+        if (p[s] < 0) tpic(g_tpan, 640, sheet, 8, x, y);
+        else {
+            tpic(g_tpan, 640, sheet, g_tp[p[s]].fighter - 1, x, y);
+            snprintf(b, sizeof b, "(%s)", g_names[g_tp[p[s]].fighter]);
+            tglyphs(g_tpan, 640, font, x + 20 - (int)strlen(b) * 4, y + 0x24, b);
+            tglyphs(g_tpan, 640, font, x + 20 - (int)strlen(g_tp[p[s]].name) * 4, y + 0x2e, g_tp[p[s]].name);
+        }
+    }
+    if (g_tm[m].w >= 0) {                   /* a nyertes pirosra, a vesztes szürkére színeződik (a keretek palettaelemei) */
+        for (int s = 0; s < 2; s++) {
+            int win = p[s] == g_tm[m].w;
+            g_palbuf[COL[pos][s] * 3] = win ? 0xff : 0x33; g_palbuf[COL[pos][s] * 3 + 1] = win ? 0 : 0x33; g_palbuf[COL[pos][s] * 3 + 2] = win ? 0 : 0x33;
+        }
+        g_palbuf[COL[pos][2] * 3] = 0xff; g_palbuf[COL[pos][2] * 3 + 1] = 0; g_palbuf[COL[pos][2] * 3 + 2] = 0;
+    }
+}
+
+/* 1: tovább, -1: Esc */
+static int tour_bracket(int ia)
+{
+    static const int SC[4] = { -62, 74, 250, 386 };
+    static const char *const RT[3] = { "1ST ROUND", "2ND ROUND", "3RD ROUND" };
+    static const char *const NM[7] = { "OPENING ROUND", "1ST ROUND WINNERS", "1ST ROUND LOSERS", "7&8 RANK PLAYOFF", "5&6 RANK PLAYOFF", "3&4 RANK PLAYOFF", "THE FINAL" };
+    uint8_t *tree = load_cmp("fight/front/tree.cmp");
+    uint8_t *fg = load_cmp("fight/front/tree_fg.cmp");
+    if (!tree || !fg) { free(tree); free(fg); return 1; }
+    pal_from(tree, 0x100);
+    if (!g_tpan) { g_tpan = malloc(640 * 200); memcpy(g_tpan, tree + 800, 640 * 200); }
+    const uint8_t *sheet = fg + 0x1aef, *font = fg + 0xfd20;
+    int group = g_tcec & 3;
+    /* az oldal 4 meccse: a mostanitól visszafelé (group db), majd előre */
+    int list[4], nl = 0, from = ia;
+    for (int back = group; back > 0 && from > 0; ) {
+        from--;
+        if (g_tm[tour_list(from)].w >= 0 || tour_playable(tour_list(from))) back--;
+    }
+    for (int i = from; i < tour_count() && nl < 4; i++)
+        if (tour_playable(tour_list(i)) || g_tm[tour_list(i)].w >= 0) list[nl++] = i;
+    for (int k = 0; k < nl; k++) tnode(list[k], k, sheet, font);
+    pal_apply();
+    /* a fedőréteg: az 1. oldalon a kör neve, alul a meccs neve */
+    uint8_t *ov = malloc(SCR_N); memcpy(ov, fg + 800, SCR_N);
+    for (int y = 19; y < 168; y++)          /* a fedőrétegből csak a cím (0..18. sor), a két oldalsáv (15 széles) és az alsó sáv (168. sortól) kell: a többi a sprite-lapok helye */
+        for (int x = 15; x < 305; x++) ov[y * 320 + x] = 0;
+    uint8_t *keep = g_screen; (void)keep;
+    int r = g_tcec / (g_tn >> 1); if (r > 2) r = 2;
+    { uint8_t *sv = malloc(SCR_N); memcpy(sv, g_screen, SCR_N);
+      memcpy(g_screen, ov, SCR_N); g_csheet = fg + 0x956f;
+      ctext(0x73, 4, RT[r], 0);
+      { const TMatch *t = &g_tm[tour_list(ia)]; const char *nm = NM[g_tn == 8 ? t->name8 : t->name4];
+        ctext((320 - ctext_width(nm)) >> 1, 172, nm, 0); }
+      g_csheet = NULL;
+      memcpy(ov, g_screen, SCR_N); memcpy(g_screen, sv, SCR_N); free(sv); }
+    float start = group == 0 ? -320.0f : g_tscroll, target = (float)SC[group];
+    uint32_t t = fe_time();
+    int res = 0, state = 0;
+    float prog = 0;
+    (void)any_key();
+    while (!res && !g_quit) {
+        if (state == 0) {
+            prog += 1.0f / 40.0f;
+            if (prog >= 1) { prog = 1; state = 1; }
+            g_tscroll = start + (target - start) * prog;
+        } else if (any_key() || getenv("FX_DOSFE_TOURAUTO")) res = 1;     /* a teszt nem vár gombra */
+        int x0 = (int)g_tscroll;
+        for (int y = 0; y < 200; y++)
+            for (int x = 0; x < 320; x++) {
+                int px = x0 + x;
+                g_screen[y * 320 + x] = (px >= 0 && px < 640) ? g_tpan[y * 640 + px] : 0;
+            }
+        for (int i = 0; i < SCR_N; i++) if (ov[i]) g_screen[i] = ov[i];
+        if (key_hit(1)) res = -1;
+        flip();
+        wait_until(t);
+        t += 0x4da7;
+    }
+    free(ov); free(tree); free(fg);
+    cls(); flip();
+    return res;
+}
+
+/* ---- a végeredmény (0x1b4fb) ---- */
+static void tour_result(void)
+{
+    if (getenv("FX_AUTOTEST")) { printf("tour: result"); for (int m = 11; m >= 8; m--) printf(" [%d %d]", g_tm[m].w, g_tm[m].l); printf("\n"); fflush(stdout); }
+    uint8_t *tr = load_cmp("fight/front/tourrank.cmp");
+    if (!tr) return;
+    music_play(2);
+    pal_from(tr, 0x100); pal_apply();
+    const uint8_t *sheet = tr + 0x3520;
+    int order[8], n = 0;
+    for (int m = 11; m >= 8; m--) {         /* 1., 2.: a döntő; 3., 4.: a 3-4.; 5., 6.; 7., 8. */
+        if (g_tm[m].w >= 0) order[n++] = g_tm[m].w;
+        if (g_tm[m].l >= 0) order[n++] = g_tm[m].l;
+    }
+    static const char *const ORD[8] = { "1ST", "2ND", "3RD", "4TH", "5TH", "6TH", "7TH", "8TH" };
+    int per = 4, pages = (n + per - 1) / per, page = 0;
+    uint32_t t = fe_time();
+    (void)any_key();
+    int done = 0, wait = 0;
+    while (!done && !g_quit) {
+        for (int y = 0; y < 200; y++) memcpy(g_screen + y * 320, tr + 800 + (y % 40) * 320, 320);   /* háttér: a lap tetejének sávja (a többi a sprite-lapok helye) */
+        g_csheet = tr + 0x35c0;
+        ctext((320 - ctext_width("TOURNAMENT RESULT")) >> 1, 6, "TOURNAMENT RESULT", 0);
+        for (int i = 0; i < per; i++) {
+            int rank = page * per + i;
+            if (rank >= n) break;
+            int p = order[rank], y = 28 + i * 42;
+            tpic(g_screen, 320, sheet, g_tp[p].fighter - 1, 16, y);
+            ctext(64, y + 2, ORD[rank], 0);
+            ctext(110, y + 2, g_tp[p].name, 1);
+            char b[64];
+            for (int k = 0; k < 3; k++) {
+                if (!g_trec[p][k].valid) continue;
+                snprintf(b, sizeof b, "%c %d-%d %s", g_trec[p][k].own > g_trec[p][k].oppw ? 'W' : 'L', g_trec[p][k].own, g_trec[p][k].oppw, g_tp[g_trec[p][k].opp].name);
+                tglyphs(g_screen, 320, tr + 0x8520, 64, y + 14 + k * 9, b);
+            }
+        }
+        g_csheet = NULL;
+        flip();
+        if (any_key() || key_hit(1) || (getenv("FX_DOSFE_TOURAUTO") && wait > 30)) done = 1;
+        wait_until(t);
+        t += 0x4da7;
+        if (++wait > 60 * 4 && pages > 1) { page = (page + 1) % pages; wait = 0; }
+    }
+    free(tr);
+    cls(); flip();
+}
+
+static int g_tia;                           /* a mostani meccs a listában */
+
+/* a következő meccs elkészítése (fa, VS-képernyő); 1: jöhet a harc, 0: vége (végeredmény megjelent) vagy megszakítva */
+static int tour_advance(DosFeFight *out)
+{
+    int ia = tour_next_idx(0);
+    if (ia < 0) { tour_result(); return 0; }
+    if (tour_bracket(ia) < 0 || g_quit) return 0;
+    g_tia = ia;
+    if (getenv("FX_AUTOTEST")) { printf("tour: match %d (%d of %d played)\n", tour_list(ia), g_tcec, tour_count()); fflush(stdout); }
+    int m = tour_list(ia), a = tour_part(m, 0), b = tour_part(m, 1);
+    if (!g_tp[a].human && g_tp[b].human) { int t = a; a = b; b = t; }      /* az ember az 1. oldalra (0x1a378) */
+    g_fighter[0] = g_tp[a].fighter; g_fighter[1] = g_tp[b].fighter;
+    g_humans = (g_tp[a].human ? 1 : 0) | (g_tp[b].human ? 2 : 0);
+    vs_screen();
+    fight_req(out, 0);
+    out->arena = g_fighter[1];
+    out->cont = 0;
+    g_tswap = tour_part(m, 0) != a;
+    return 1;
+}
+
 int dosfe_run(int result, DosFeFight *out)
 {
     static int intro_n;                     /* 0x9707e: a bemutató utáni videó sorszáma */
@@ -2379,7 +2777,67 @@ int dosfe_run(int result, DosFeFight *out)
             hi_name_entry(3, (int64_t)(getenv("FX_DOSFE_TIME") ? atoi(getenv("FX_DOSFE_TIME")) : 100) * 1193182);
             g_state = 0xd;
             break;
-        case 0x16:                          /* torna. TODO: 0x19ceb és társai */
+        case 0x16: {                        /* torna (0x19ceb, 0x1ec19..) */
+            if (g_phase == 1) {             /* egy meccs véget ért */
+                g_phase = 2;
+                if (result == DOSFE_RES_ABORT) { g_phase = 0; g_state = 0xd; result = DOSFE_RES_NONE; break; }
+                tour_report(result == DOSFE_RES_P1 ? 0 : 1, g_tia);
+                result = DOSFE_RES_NONE;
+            }
+            if (g_phase == 2) {
+                if (tour_advance(out)) { g_phase = 1; return DOSFE_FIGHT; }
+                g_phase = 0; g_state = 0xd;
+                break;
+            }
+            int n = tour_register();
+            if (!n || g_quit) { g_state = 0xd; break; }
+            int aborted = 0;
+            for (int i = 0; i < n && !aborted; i++) {      /* 0x1ec19: az emberi játékosok választanak, a gépiek véletlent kapnak (mind különböző) */
+                if (g_tp[i].human) {
+                    music_play(3);
+                    if (select_1p() || g_quit) { aborted = 1; break; }
+                    g_tp[i].fighter = (uint8_t)g_fighter[0];
+                } else {
+                    int f = rand() % 8 + 1, again;
+                    do {
+                        again = 0;
+                        for (int k = 0; k < i; k++) if (g_tp[k].fighter == f) { if (++f > 8) f = 1; again = 1; break; }
+                    } while (again);
+                    g_tp[i].fighter = (uint8_t)f;
+                }
+            }
+            if (aborted || g_quit) { g_state = 0xd; break; }
+            tour_setup(n);
+            g_tscroll = -320;
+            free(g_tpan); g_tpan = NULL;
+            g_phase = 2;
+            break;
+        }
+        case 0x26:                          /* teszt: egy kép (FX_DOSFE_PIC=fight/front/tree.cmp) */
+            { uint8_t *img = load_cmp(getenv("FX_DOSFE_PIC") ? getenv("FX_DOSFE_PIC") : "fight/front/tree.cmp");
+              if (img) { pal_from(img, 0x100); pal_apply(); memcpy(g_screen, img + 800, SCR_N); flip(); flip(); } }
+            g_state = 0xd;
+            break;
+        case 0x27: {                        /* teszt: egy kitalált 8 fős torna végeredménye (FX_DOSFE_TOURN=4 a 4 fősé) */
+            int n = getenv("FX_DOSFE_TOURN") ? atoi(getenv("FX_DOSFE_TOURN")) : 8;
+            names_load();
+            for (int i = 0; i < 8; i++) { snprintf(g_tp[i].name, sizeof g_tp[i].name, i < 2 ? "PLAYER%d" : "CPU %d", i + 1); g_tp[i].fighter = (uint8_t)(i + 1); g_tp[i].human = i < 2; }
+            tour_setup(n);
+            for (int k = 0; k < tour_count(); k++) {
+                int ia = tour_next_idx(0);
+                if (ia < 0) break;
+                dosfe_wins[0] = 2; dosfe_wins[1] = k & 1;
+                g_tswap = 0;
+                tour_report(k % 3 == 0 ? 1 : 0, ia);
+            }
+            tour_result();
+            g_state = 0xd;
+            break;
+        }
+        case 0x25:                          /* teszt: a torna regisztrációja */
+            tour_register();
+            g_state = 0xd;
+            break;
         default:
             g_state = 0xd;
             break;

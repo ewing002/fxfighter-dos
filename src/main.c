@@ -2294,6 +2294,7 @@ static void dos_fe_fight(const DosFeFight *ff)
 static void dos_fe_return(int result)
 {
     g_dos_result = result;
+    dosfe_wins[0] = g_fight.p[0].wins; dosfe_wins[1] = g_fight.p[1].wins;
     g_dcont.on = 0;
     g_fight_paused = 0;
     sprfx_clear();

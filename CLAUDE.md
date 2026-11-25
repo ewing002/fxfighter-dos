@@ -22,7 +22,8 @@ nagy része a Turbóból öröklött: a benne lévő `0x4xxxxx` címek a Turbo `
   Kész a beállítások képernyő (`config_screen`: BOUT OPTIONS, DETAIL LEVELS, KEYBOARD; a JOYSTICK az analóg kalibrálás, SDL-kontrollerrel értelmetlen; a DOS-os build a `FXFighter/DOS` mappába ment).
   Kész a rekordtábla (`hiscore_screen`) és a névbeírás (2D-s helyettesítő, az eredeti 3D-s betűkerék helyett).
   Kész a harcos-ismertető (`info_screen`).
-- **Hiányzik:** torna;
+  Kész a torna (`tour_register`, `tour_bracket`, `tour_advance`, `tour_result`: regisztráció, párosítás, fa, meccsek, végeredmény).
+- **Hiányzik:**
   a DOS EXE-ből kinyert táblák (most a Turbóé fut).
 - **Visszafejtés:** Ghidra fej nélkül (`D:\ai\workdir\Fx Fighter\tools\ghidra_dos.bat`, szkriptek: `tools/ghidra/`), dekompilált kód:
   `D:\ai\workdir\Fx Fighter\decomp\fight_dos_decomp.c`; fordítás: `D:\ai\workdir\Fx Fighter\tools\build.sh [copy]`. Részletek: `docs/DOS.md`, „Menük”.

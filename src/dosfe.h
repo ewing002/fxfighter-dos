@@ -60,6 +60,7 @@ enum { DOSFE_QUIT = -1, DOSFE_FIGHT = 1 };
 enum { DOSFE_RES_NONE = 0, DOSFE_RES_P1 = 2, DOSFE_RES_P2 = 3, DOSFE_RES_ABORT = -2,
        DOSFE_RES_CONT = 0x100 };       /* hozzáadva: a vesztes a folytatást választotta */
 
+extern int dosfe_wins[2];             /* az utolsó meccs nyert körei (a main.c tölti: a torna eredménylistájához) */
 extern int64_t dosfe_total_pit;       /* a ladder meccseinek összideje (PIT-órajel), a main.c gyűjti */
 
 
