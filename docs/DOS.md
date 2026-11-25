@@ -25,7 +25,8 @@ A Turbo repó `turbo` néven távoli tárolóként van beállítva, a közös gi
 | Háttér | `pic%d.cmp`: RAW kép („mhwanh”, 32 B fejléc: BE szélesség, magasság, színszám) + 768 B RGB paletta + 640×200 | 640×200 nyers | `dos_pic_split` |
 | HUD | `boutgfx/<név>.cmp` nyers képek, a méretük és a helyük a kódban, 320×200-as képernyőre | `boutgfx/*.pix` | `draw_hud_dos`, `ui_load_bout_dos` |
 | Menük | 2D képernyők (`front/*.cmp`, `fighters/planets*`) | 3D szkript-VM | **hiányzik** (`fe3d*` nem használható) |
-| Sprite-effektek | nincsenek (`sfx/*.slb` nincs) | | kimarad |
+| Sprite-effektek | nincsenek (`sfx/*.slb` nincs), így nincs teleport sem: a harcosok a kör elejétől látszanak | | kimarad (`g_tele = 0`) |
+| Kör eleji kamera | messziről indul és beáll a helyére a ROUND / FIGHT alatt | a Turbóban a teleport takarja | `camera_step`: a nagyítás `1 + k·(1 − u)²`, k = 1,6 (becslés képről, `FX_INTROZOOM`), u = a kör kora / a kezdési késleltetés; az eredeti görbéje még nincs kiolvasva |
 | Videók (`.brp`) | BRPP 1-es verzió | 2-es verzió | nincs ellenőrizve |
 | Zene | 31 sáv, Ogg Vorbis (44,1 kHz sztereó); harcban `3·aréna + 1` | 13 sáv, MP3; harcban `aréna + 2` | `music/trackNN.ogg` (libvorbisfile), `tools/copy_dos_music.py` |
 | Harcosok | 9 (`fm1`–`fm9`) + low-poly `fl%d.dat` (4 MB-os mód); a 8-asnak nincs textúrája | 11 + Jerzan | a textúra opcionális |
@@ -251,6 +252,13 @@ Az 1 játékos módban a győzelmek száma `0x96879`, a legyőzöttek bitjei `0x
   ennek nincs megfelelője, ezért a menüpont nem csinál semmit. A kontroller kiosztása rögzített (lásd „Vezérlés”).
 - A portból hiányzik: a DETAIL LOW (a low-poly `fl%d.dat` betöltése) és a SCREEN WIDE hatása (az érték megmarad, nem hat),
   az AUTOSAVE STATS (a `statinfo.dat` mentése).
+
+### Harcos-ismertető (`0x1c194`; kész: `info_screen`)
+- A bemutató harc előtt (a következő bemutató-harcosról), CD 0: `front/playinfo.cmp` (paletta + háttér; a névsáv a `0x10ea0`-tól, 14 sor / harcos,
+  a (167,18) pontra 0x51 széles; az eredeti `(idx − 1)`-et használ, a 0. harcosnál a betűlapra mutat), a harcos videója (`video/f1..f8.brp`, 30 képkocka/mp,
+  palettaeltolás 0x80) a (0x40,0x10) pontnál, a leírás (`fi%d.cmp` `+0x146`-tól) a terminálban (21 × 5 jel, a jelek a `0x18920`-tól, a szövegmező `0x1027e`,
+  a képernyő (102,121) pontján 168 × 40 pixel). A szöveg végén 3 mp (`0x369999`), vagy gombnyomás: ekkor nincs bemutató harc (vissza a főmenübe).
+- Teszt: `FX_DOSFE_STATE=0x24 FX_DOSFE_FIGHTER=<1..8>`.
 
 ### Rekordok (`0x1cf93`, névbeírás `0x311d8`; kész: `hiscore_screen`, `hi_name_entry`)
 - A bemutató harc után (a soron következő videó előtt), CD 0 (nincs zene), `front/hiscore.cmp` (paletta, betűk a `0xfd20`-tól), 8 mp (`0x919998` órajel)

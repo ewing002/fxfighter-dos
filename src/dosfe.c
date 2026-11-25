@@ -1481,6 +1481,57 @@ static int hi_name_entry(int fighter, int64_t total)
 }
 
 /* ------------------------------------------------------------------ */
+/*  Harcos-ismertető (0x1c194): front/playinfo.cmp, a harcos videója     */
+/*  (video/f%d.brp, 30 képkocka/mp) a (0x40,0x10) pontnál, a neve a      */
+/*  lap névsávjából, a leírás (fi%d.cmp +0x146) a terminálban; a szöveg  */
+/*  végén 3 mp, vagy gombnyomás (-1)                                    */
+/* ------------------------------------------------------------------ */
+static int info_screen(int fighter)
+{
+    int idx = (fighter - 1) & 7;
+    char nm[64], text[512] = "";
+    load_into(g_work, 0x1f720, "fight/front/playinfo.cmp");
+    pal_from(g_work, 0x100); pal_apply();
+    const uint8_t *strip = g_work + 0x10ea0 + (idx - 1) * 0x1180;      /* az eredeti (idx − 1)-et használ, a 0. harcosnál a betűlapra mutat */
+    uint8_t *font = g_work + 0x18920, *tb = g_work + 0x1027e;
+    music_play(0);
+    snprintf(nm, sizeof nm, "fight/fighters/fi%d.cmp", fighter);
+    { size_t sz, usz; const uint8_t *d = pac_get(H.pac, nm, &sz);
+      uint8_t *u = d ? cmp_decode(d, sz, &usz) : NULL;
+      if (u && usz > 0x146) { size_t n = usz - 0x146 < sizeof text - 1 ? usz - 0x146 : sizeof text - 1; memcpy(text, u + 0x146, n); text[n] = 0; }
+      free(u); }
+    Vid8 v = { 0 };
+    snprintf(nm, sizeof nm, "fight/video/f%d.brp", idx + 1);
+    vid_open(&v, nm);
+    memcpy(g_screen, g_work + 800, 0x3e30 * 4);
+    blit0(g_screen + 0x1727, strip, 0x51, 0x140, 0xe);
+    uint32_t t = fe_time();
+    term_init(0x15, 4, t, 0x1369);
+    term_goto(tb, font, 0, 0, text);
+    int res = 0, finishing = 0;
+    uint32_t end = 0;
+    (void)any_key(); g_deb[0] = g_deb[1] = 0; ed_prime(); (void)menu_key();
+    while (!res && !g_quit) {
+        if (finishing && (int32_t)(fe_time() - end) >= 0) res = 1;
+        if (menu_key() || any_key()) res = -1;
+        memcpy(g_screen, g_work + 800, 0x3e30 * 4);
+        blit0(g_screen + 0x1727, strip, 0x51, 0x140, 0xe);
+        if (!vid_frame(&v, 0x80)) { vid_rewind(&v); vid_frame(&v, 0x80); }
+        if (v.pix) rect_copy(0x40, 0x10, v.pix, v.w, v.h);
+        int done = term_type(font, tb, fe_time());
+        blit0(g_screen + 0x97a6, tb, 0xa8, 0x140, 0x28);
+        term_glow(g_screen + 0x97a6, done, 0x20);
+        if (done && !finishing) { finishing = 1; end = fe_time() + 0x369999; }
+        flip();
+        wait_until(t);
+        t += 0x9b4e;
+    }
+    vid_close(&v);
+    cls(); flip();
+    return res < 0 ? -1 : 0;
+}
+
+/* ------------------------------------------------------------------ */
 /*  Meccs előtti képernyő (0x236d8): front/seltvs.cmp, a két harcos      */
 /*  videója és neve, 3 mp vagy gombnyomásig                             */
 /* ------------------------------------------------------------------ */
@@ -2203,9 +2254,10 @@ int dosfe_run(int result, DosFeFight *out)
             music_play(2);
             if (title_menu() < 0) return DOSFE_QUIT;
             break;
-        case 0xe:                           /* bemutató harc. TODO: előtte a harcos ismertetője (0x1c194), utána a rekordtábla (0x1cf93) */
+        case 0xe:                           /* bemutató harc: előtte a harcos ismertetője (0x1c194), utána a rekordtábla (0x1cf93) */
             if (g_phase == 0) {
                 g_demo_p1 = (g_demo_p1 + 1) & 7;
+                if (info_screen(g_demo_p1 + 1) != 0) { g_state = 0xd; break; }       /* gombnyomás: vissza a főmenübe */
                 int keep0 = g_fighter[0], keep1 = g_fighter[1], hum = g_humans;
                 g_fighter[0] = g_demo_p1 + 1;
                 g_fighter[1] = (rand() & 7) + 1;
@@ -2313,6 +2365,10 @@ int dosfe_run(int result, DosFeFight *out)
             g_state = 0xd;
             cls(); flip();
             play_video("fight/video/credits.brp", 0, 1, 0x3c);
+            break;
+        case 0x24:                          /* teszt: a harcos-ismertető (FX_DOSFE_FIGHTER) */
+            info_screen(getenv("FX_DOSFE_FIGHTER") ? atoi(getenv("FX_DOSFE_FIGHTER")) : 1);
+            g_state = 0xd;
             break;
         case 0x22:                          /* teszt: a rekordtábla (FX_DOSFE_STATE=0x22, FX_DOSFE_HI=1: a másik tábla) */
             hiscore_screen();

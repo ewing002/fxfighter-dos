@@ -1138,6 +1138,7 @@ static void restart_fight(void)
      * both at the start of a match, only the newcomer of an endurance bout) */
     sprfx_load(&g_pac, g_f[0].id, g_f[1].id, g_arena.id, g_arena.pal);
     g_fight.nfx = 0;
+    if (g_dos) g_tele = 0;                       /* DOS: nincsenek sprite-effektek (teleport), a harcosok azonnal látszanak */
     for (int i = 0; i < 2; i++) {               /* 0x444ea6 hides the beaming fighters (actor type 0) */
         g_hidden[i] = g_tele >> i & 1;
         if (g_hidden[i]) sprfx_trigger(&g_fight, i, -2, 0x2d);
@@ -1601,6 +1602,14 @@ static void camera_step(int snap)
     if (snap || fabsf(cy - g_cam_y) > 0.01f) g_cam_y = cy;
 
     float zoom = g_dist / 3.6f;
+    if (g_dos && g_fight.start_delay > 0 && g_fight.round_age < g_fight.start_delay) {
+        /* DOS: a kör elején a kamera messziről indul, és fokozatosan áll be a helyére (a ROUND n ... FIGHT! alatt);
+         * a menet kezdetén nincs teleport-effekt, a harcosok eleve látszanak */
+        static float k = -1;
+        if (k < 0) { const char *e = getenv("FX_INTROZOOM"); k = e ? (float)atof(e) : 1.6f; }
+        float u = (float)g_fight.round_age / (float)g_fight.start_delay, r = 1.0f - u;
+        zoom *= 1.0f + k * r * r;
+    }
     float dist = cdist * zoom;
     float pitch = cpitch - (g_pitch - 0.28f) * 57.3f;      /* mouse: tilt */
     float pr = pitch / 57.29578f;
@@ -2179,6 +2188,12 @@ static unsigned dos_menu_input(int p)           /* a menükben P1 bal = IN_BACK,
     if (ks[keys[p][4]]) b |= IN_PUNCH;
     if (ks[keys[p][5]]) b |= IN_KICK;
     if (p == 0 && (ks[SDL_SCANCODE_SPACE] || ks[SDL_SCANCODE_RETURN] || ks[SDL_SCANCODE_KP_ENTER])) b |= IN_PUNCH;
+    if (p == 0) {                                   /* a menükben a nyilak is működnek (az eredeti gombkiosztás mellett) */
+        if (ks[SDL_SCANCODE_UP]) b |= IN_UP;
+        if (ks[SDL_SCANCODE_DOWN]) b |= IN_DOWN;
+        if (ks[SDL_SCANCODE_LEFT]) l = 1;
+        if (ks[SDL_SCANCODE_RIGHT]) r = 1;
+    }
     SDL_GameController *gc = g_pad[p];
     if (gc) {
         int ax = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTX);
