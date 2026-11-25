@@ -330,9 +330,23 @@ Az 1 játékos módban a győzelmek száma `0x96879`, a legyőzöttek bitjei `0x
 - Billentyűzet: a harc gombjai; Space / Enter = az 1. játékos ütése, Esc = vissza.
 - Kontroller (az 1. a P1, a 2. a P2): d-pad vagy bal kar; A / X / Start = ütés (választás), Y = rúgás; B / Back = Esc (`pump` a `dosfe.c`-ben).
   Harcban Start = szünet, Back = kilépés a menübe; a folytatás-képernyőn a Start a folytatás (nem szünet), a Back: nincs folytatás.
+- Harc közben (DOS-os meccsben) a gépi játékos beállított gombjai hatástalanok (a DOS-os alapkiosztásban a P, M, B, N a 2. játékosé, így nem szüneteltetnek, nem kapcsolják a zenét, nem cserélnek arénát), és nincsenek a Turbo hibakereső gombjai (N, B, 1/2/9/0, F3–F5, R). Szünet: a beállított szünetgomb (alapból F12) és a Pause. A Turbo „kihívó becsatlakozása” a DOS-ban ki van kapcsolva: a 2. játékos ütésével (B) a beállítatlan 3D-menü-VM újraindítása végtelen ciklusba futott (`fe_vm_restart`), ez okozta a harc közbeni fagyást (2026-11, az őrszem naplója alapján).
 
 ### Teszt
 `FX_DOSFE_SHOT=<ppm> FX_DOSFE_FRAMES=<n>`: virtuális idővel (70 képkocka/mp) fut, az n. lapozásnál 320×200-as képet ment és kilép.
 `FX_DOSFE_INPUT="340:P1DOWN 400:P1PUNCH 500:ESC"`: gombok adott képkockánál (3 képkockáig tartanak). `FX_DOSFE_STATE=0xd`: kezdőállapot.
 `FX_AUTOTEST=1` mellett a kért meccsek kiíródnak (`dos match: ...`).
 
+
+### Fagyás-őrszem és elakadás-teszt
+- **Őrszem** (`watchdog_thread`, `wd_logic_check` a `main.c`-ben): ha a fő ciklus 3 mp-nél tovább nem lép, vagy harc közben
+  mindkét harcos 10 mp óta ugyanabban a mozdulatban, rekordban és képkockában áll (szünet nélkül), a beállítások mappájába
+  (`%APPDATA%\FXFighter\DOS\hang.txt`) hozzáfűzi: melyik lépésnél állt meg (`SDL_PollEvent`, `esemény`, `fight_tick`, `render` …), az állapotot, a két
+  harcos mozdulatát, helyzetét, életét és a kamerát. A DOS-os menük saját ciklusa alatt nem figyel. Teszt: `FX_WDTEST=1`
+  (harc közben egyszer 4 mp-re megállítja a rajzolást).
+- **Elakadás-teszt** a képernyőkép-módban: `FX_STUCK=1 ... --demo --p1 a --p2 b --ticks 100000 --screenshot x.ppm`
+  körről körre újraindítja a harcot, és kiírja, ha egy harcos 300 ticknél tovább áll (`STUCK`), vagy ha a kamerában vagy a
+  harcosok helyzetében érvénytelen szám (NaN, végtelen) jelenik meg (`NAN`). `FX_STUCK=2`: az 1. játékos ember, véletlen
+  gombnyomásokkal. 2026-11: mind a 81 párosításban (gép–gép és véletlen gombok, párosításonként 70–120 kör) hiba nélkül futott.
+  Fagyáskor a főszál hívási láncát is kiírja (`src/wdstack.c`: a figyelő szál megállítja a főszálat, és a `.pdata` alapján
+  visszagörgeti a vermét); a saját exe címei: `addr2line -f -i -p -e build-win/fxfighter.exe <cím>` (a build `-g`-vel fordul).

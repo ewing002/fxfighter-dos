@@ -81,7 +81,7 @@ Az EXE-ben való kereséshez használt cím-táblázat a `docs/ROADMAP.md` aljá
   export PATH=/c/msys64/mingw64/bin:$PATH
   mkdir -p build-win
   gcc -O2 -std=c11 -Dmain=SDL_main -I/c/msys64/mingw64/include/SDL2 \
-    src/main.c src/assets.c src/fight.c src/audio.c src/ui.c src/fe3d.c src/fe3d_gl.c src/fe3d_vm.c src/video.c src/sprfx.c src/dosfe.c \
+    src/main.c src/assets.c src/fight.c src/audio.c src/ui.c src/fe3d.c src/fe3d_gl.c src/fe3d_vm.c src/video.c src/sprfx.c src/dosfe.c src/wdstack.c \
     -L/c/msys64/mingw64/lib -lmingw32 -lSDL2main -lSDL2 -Wl,-Bstatic -lvorbisfile -lvorbis -logg -Wl,-Bdynamic -lopengl32 -mwindows -o build-win/fxfighter.exe
   gcc -O2 -Isrc tests/fightsim.c src/fight.c src/assets.c -lm -o build-win/fs.exe
   gcc -O2 -Isrc tests/fecheck.c src/fe3d.c src/assets.c -lm -o build-win/fecheck.exe

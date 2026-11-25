@@ -35,6 +35,7 @@
 #include "ui.h"
 #include "video.h"
 #include "sprfx.h"
+#include "wdstack.h"
 #include "dos_materials.h"
 #include "dosfe.h"
 
@@ -1193,6 +1194,14 @@ static int key_bound(SDL_Scancode sc)
 {
     for (int p = 0; p < 2; p++)
         for (int j = 0; j < 6; j++) if (sc && g_key_sc[p][j] == sc && !g_fight.p[p].cpu) return 1;
+    return 0;
+}
+
+/* DOS: bármelyik játékos beállított gombja (a gépi játékosé is) */
+static int key_any(SDL_Scancode sc)
+{
+    for (int p = 0; p < 2; p++)
+        for (int j = 0; j < 6; j++) if (sc && g_key_sc[p][j] == sc) return 1;
     return 0;
 }
 
@@ -2459,6 +2468,7 @@ static void endurance_next(void)
  * selection (entry 4, as after status 22) for a new 2P session. Option: challenger (options.cfg). */
 static int challenger_ok(void)
 {
+    if (g_dos) return 0;                         /* a DOS-os portban nincs 3D-s menü, ahova a kihívó léphetne */
     return g_cfg.challenger && g_state == ST_FIGHT && g_fe_mode == 1 && !g_tour && !g_endu && !g_cont.on &&
            g_fight.p[1].cpu && (!g_fight.p[0].cpu || getenv("FX_AUTOTEST")) && g_match_over_t == 0;
 }
@@ -2761,6 +2771,10 @@ static int fe_load(void)
 /* back to the 3D front end; entry type (G58): 0 main menu, 2 the 1P ladder was beaten */
 static void fe_enter_entry(int entry)
 {
+    if (!g_fe_ok) {                              /* nincs 3D-s menü (DOS): a beállítatlan VM újraindítása végtelen ciklus lenne */
+        if (g_dos_fe) dos_fe_return(DOSFE_RES_ABORT);
+        return;
+    }
     g_fe_mode = -1; g_endu = 0; g_tour = g_tour_vs = 0; g_game = 1; g_debug_fight = 0; g_fight_paused = 0;
     port_to_fecfg();
     if (g_cont.on) { g_cont.on = 0; music_set_volume((float)g_cfg.music / 10.0f); }
@@ -3019,6 +3033,68 @@ static int screenshot_mode(const char *path, SDL_Window *win)
     return 0;
 }
 
+/* ---- őrszem: ha a fő ciklus 3 mp-nél tovább nem lép (fagyás), a beállítások mappájába írja a hang.txt-t
+ * (melyik lépésnél állt meg, a játék és a két harcos állapota), hogy a hiba visszakereshető legyen ---- */
+static volatile int g_wd_beat, g_wd_on;
+static const char *volatile g_wd_stage = "";
+static char g_wd_path[1100];
+
+static void wd_dump(const char *why)
+{
+    FILE *f = fopen(g_wd_path, "a");
+    if (!f) return;
+    fprintf(f, "%s, lépés: %s; állapot %d, kör %d, dcont %d, szünet %d\n",
+            why, g_wd_stage, g_state, g_round, g_dcont.on, g_fight_paused);
+    for (int i = 0; i < 2; i++) {
+        const Player *p = &g_fight.p[i];
+        fprintf(f, "  P%d %s: mozdulat %d (%s) rekord %d képkocka %d mód %d z %.3f s %.3f élet %d cpu %d\n",
+                i + 1, g_f[i].fi.name, p->move, player_move_name(p), p->sp, p->frame, p->mode, p->z, p->s, p->health, p->cpu);
+    }
+    fprintf(f, "  győztes %d, kör ideje %d, kamera %.1f %.1f %.1f\n", g_fight.winner, g_fight.round_age, g_cm_yaw, g_cm_pitch, g_cm_dist);
+    fclose(f);
+}
+
+static void wd_dump_stack(void) { FILE *f = fopen(g_wd_path, "a"); if (f) { wd_stack_dump(f); fclose(f); } }
+
+static int SDLCALL watchdog_thread(void *arg)
+{
+    (void)arg;
+    int last = -1, still = 0, done = 0;
+    for (;;) {
+        SDL_Delay(500);
+        int b = g_wd_beat;
+        if (!g_wd_on || b != last) { last = b; still = 0; done = 0; continue; }
+        if (++still < 6 || done) continue;
+        done = 1;
+        wd_dump("fagyás: a fő ciklus 3 mp óta áll");
+        wd_dump_stack();
+    }
+    return 0;
+}
+
+/* a harcmotor elakadása (a program fut, de mindkét harcos 10 mp óta ugyanabban a mozdulatban, rekordban és képkockában áll) */
+static void wd_logic_check(void)
+{
+    static int key[2][3], still, done;
+    int same = g_fight.winner < 0 && !g_fight_paused;
+    for (int i = 0; i < 2; i++) {
+        const Player *p = &g_fight.p[i];
+        if (key[i][0] != p->move || key[i][1] != p->sp || key[i][2] != p->frame) same = 0;
+        key[i][0] = p->move; key[i][1] = p->sp; key[i][2] = p->frame;
+    }
+    if (!same) { still = 0; done = 0; return; }
+    if (++still >= 10 * FIGHT_HZ && !done) { done = 1; wd_dump("elakadás: mindkét harcos 10 mp óta áll"); }
+}
+
+static void watchdog_start(void)
+{
+    pref_file(g_wd_path, sizeof g_wd_path, "hang.txt");
+    wd_stack_init();
+    g_wd_on = 1;
+    SDL_Thread *t = SDL_CreateThread(watchdog_thread, "watchdog", NULL);
+    if (t) SDL_DetachThread(t);
+}
+
 int main(int argc, char **argv)
 {
     if (!try_open_pac(argc, argv)) {
@@ -3157,7 +3233,34 @@ int main(int argc, char **argv)
                 if (after < 0 && g_fight.winner >= 0 && g_fight.ko_reason == 1) { after = -ticks; printf("ring out at tick %d\n", t); }
             }
         }
-        for (int t = 0; t < ticks; t++) { fight_tick(&g_fight); match_tick(); camera_step(0); fx_tick(); g_fight.nsnd = 0; }
+        int wait_end = 0, rounds = 0, stuck[2] = { 0, 0 }, smove[2] = { -1, -1 }, ssp[2] = { -1, -1 }, sfr[2] = { -1, -1 };
+        for (int t = 0; t < ticks; t++) {
+            if (getenv("FX_STUCK") && atoi(getenv("FX_STUCK")) == 2) {   /* teszt: az 1. játékos ember, véletlen gombnyomásokkal */
+                g_fight.p[0].cpu = 0;
+                if (t % 6 == 0) g_fight.p[0].in = (unsigned)rand() & 0x3f;
+            }
+            fight_tick(&g_fight); match_tick(); camera_step(0); fx_tick(); g_fight.nsnd = 0;
+            if (getenv("FX_STUCK"))       /* teszt: egy harcos sokáig ugyanabban az állapotban (mozdulat, rekord, képkocka) */
+                for (int i = 0; i < 2; i++) {
+                    const Player *pl = &g_fight.p[i];
+                    if (pl->move == smove[i] && pl->sp == ssp[i] && pl->frame == sfr[i] && g_fight.winner < 0) {
+                        if (++stuck[i] == 300)
+                            printf("STUCK t=%d P%d move %d (%s) sp %d frame %d mode %d z %.2f | opp move %d (%s)\n", t, i + 1, pl->move,
+                                   pl->cur->moves[pl->move].name, pl->sp, pl->frame, pl->mode, pl->z, g_fight.p[i ^ 1].move,
+                                   g_fight.p[i ^ 1].cur->moves[g_fight.p[i ^ 1].move].name);
+                    } else { stuck[i] = 0; smove[i] = pl->move; ssp[i] = pl->sp; sfr[i] = pl->frame; }
+                }
+            if (getenv("FX_STUCK")) {      /* teszt: érvénytelen szám (NaN/végtelen) a kamerában vagy a harcosok helyzetében */
+                float v[] = { g_cm_yaw, g_cm_pitch, g_cm_dist, g_cam_line, g_cam_D, g_eye[0], g_eye[1], g_eye[2],
+                              g_fight.p[0].s, g_fight.p[1].s, g_fight.p[0].z, g_fight.p[1].z, g_fight.ang, g_fight.ox, g_fight.oy,
+                              g_fight.p[0].tx, g_fight.p[0].ty, g_fight.p[1].tx, g_fight.p[1].ty };
+                static int nan_told;
+                for (int k = 0; k < (int)(sizeof v / sizeof *v) && !nan_told; k++)
+                    if (!isfinite(v[k])) { nan_told = 1; printf("NAN t=%d var %d | P1 %s P2 %s\n", t, k, player_move_name(&g_fight.p[0]), player_move_name(&g_fight.p[1])); }
+            }
+            if (getenv("FX_STUCK") && g_fight.winner >= 0 && ++wait_end > 200) { wait_end = 0; restart_fight(); rounds++; }
+        }
+        if (getenv("FX_STUCK")) printf("rounds %d\n", rounds);
         return screenshot_mode(shot, win);
     }
     update_title(win);
@@ -3165,18 +3268,23 @@ int main(int argc, char **argv)
     Uint64 last = SDL_GetPerformanceCounter();
     double acc = 0;
     int running = 1, dragging = 0, title_cnt = 0;
+    watchdog_start();
     while (running) {
+        g_wd_beat++; g_wd_stage = "ciklus";
         if (g_state == ST_DOSFE) {                  /* a DOS-os menük blokkolnak, amíg meccs nem kell */
             DosFeFight ff;
+            g_wd_on = 0;                            /* a menük saját ciklusa: az őrszem nem figyel */
             int r = dosfe_run(g_dos_result, &ff);
             g_dos_result = DOSFE_RES_NONE;
             if (r == DOSFE_QUIT) break;
             dos_fe_fight(&ff);
+            g_wd_on = 1;
             last = SDL_GetPerformanceCounter(); acc = 0;
             continue;
         }
         SDL_Event e;
-        while (SDL_PollEvent(&e)) {
+        while ((g_wd_stage = "SDL_PollEvent", SDL_PollEvent(&e))) {
+            g_wd_stage = "esemény";
             if (e.type == SDL_QUIT) running = 0;
             else if (e.type == SDL_CONTROLLERDEVICEADDED) pad_added(e.cdevice.which);
             else if (e.type == SDL_CONTROLLERDEVICEREMOVED) pad_removed(e.cdevice.which);
@@ -3208,6 +3316,7 @@ int main(int argc, char **argv)
                 }
                 if (e.key.keysym.scancode == g_key_sc[1][4] && challenger_ok()) { challenger_join(); continue; }
                 if (g_state == ST_FIGHT && g_game && k != SDLK_ESCAPE && key_bound(e.key.keysym.scancode)) { tap_key(e.key.keysym.scancode); continue; }
+                if (g_dos && g_state == ST_FIGHT && key_any(e.key.keysym.scancode)) continue;   /* DOS: a gépi játékos gombjai (P, M, B, N ...) se szüneteljenek, kapcsoljanak vagy cseréljenek arénát */
                 if (g_state == ST_FE3D) {             /* the scripts poll the keys once per tick */
                     SDL_Scancode sc = e.key.keysym.scancode ? e.key.keysym.scancode : SDL_GetScancodeFromKey(k);
                     if ((unsigned)sc < SDL_NUM_SCANCODES) g_fe_latch[sc] = 1;
@@ -3225,6 +3334,8 @@ int main(int argc, char **argv)
                     else if (g_dos_fe) dos_fe_return(DOSFE_RES_ABORT);
                     else if (g_fe_ok) fe_enter(); else running = 0;
                 }
+                else if (g_dos_fe && g_state == ST_FIGHT && k != SDLK_p && k != SDLK_PAUSE && k != SDLK_x &&
+                         !(k >= SDLK_F1 && k <= SDLK_F6) && !(g_pause_key && di_scan(e.key.keysym.scancode) == g_pause_key)) { }   /* DOS-os meccs: nincsenek Turbo-hibakereső gombok (N aréna, B háttér, 1/2/9/0 harcos, F3–F5, R) */
                 else if (k == SDLK_p || k == SDLK_PAUSE || (g_dos && g_pause_key && di_scan(e.key.keysym.scancode) == g_pause_key)) g_fight_paused = !g_fight_paused;
                 else if (k == SDLK_x) sfx_toggle();
                 else if (!g_debug_fight && k >= SDLK_F1 && k <= SDLK_F6) {   /* 0x4414c7: detail keys in a fight */
@@ -3303,8 +3414,10 @@ int main(int argc, char **argv)
         } else if (g_game) {
             if (g_fight_paused) acc = 0;
             while (acc >= tick_secs() && g_state == ST_FIGHT) {
+                g_wd_stage = "fight_tick";
                 read_input();
                 fight_tick(&g_fight);
+                g_wd_stage = "hang, meccs, kamera";
                 if (g_dos_fe && g_fight.winner < 0) dosfe_total_pit += g_fight.tick_pit ? g_fight.tick_pit : 24850;   /* a rekord ideje */
                 pad_rumble_hits();
                 for (int s = 0; s < g_fight.nsnd; s++) sfx_play(g_fight.snd[s].bank, g_fight.snd[s].index);
@@ -3312,14 +3425,18 @@ int main(int argc, char **argv)
                 match_tick();
                 camera_step(0);
                 fx_tick();
+                wd_logic_check();
                 acc -= tick_secs();
             }
             if (++title_cnt % 15 == 0) update_title(win);
             update_camera((float)dt, 0);
         } else { acc = 0; if (!g_paused) { g_f[0].time += (float)dt; g_f[1].time += (float)dt; } update_camera((float)dt, 0); }
         int w, h;
+        g_wd_stage = "render";
+        if (getenv("FX_WDTEST") && g_state == ST_FIGHT && g_fight.round_age > 100) { static int once; if (!once++) SDL_Delay(4000); }   /* teszt: az őrszem */
         SDL_GL_GetDrawableSize(win, &w, &h);
         render(w, h);
+        g_wd_stage = "swap";
         if (g_dcont.on && getenv("FX_DCONT_SHOT") && g_dcont.left < 11.5)   /* teszt: kép a folytatás-képernyőről */
             return screenshot_mode(getenv("FX_DCONT_SHOT"), win);
         SDL_GL_SwapWindow(win);
