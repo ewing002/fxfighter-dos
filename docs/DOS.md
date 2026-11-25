@@ -76,6 +76,8 @@ A Turbo repó `turbo` néven távoli tárolóként van beállítva, a közös gi
      a két harcos 0x21. bájtja közül a nagyobb; 0x30-tól a 8-as csoportból véletlen; az index mod 70; 0x80: a harcosra fókuszál (minden tengely), különben csak a
      forgás és a szög változik; sebesség 30. Hátra van: a tükrözés pontos képlete (`0x2a3d0`, a 0x912xx állandók; a port a 180 − forgás tükrözést használja) és
      a 6 alapnézet (`0x2a30d`) használata.
+     A tükrözés (`0x2a3d0`): a forgást a 0x91270–0x912d4 állandók (180, 90, 270) szerint tükrözi, attól függően, hogy a harcos a jobb oldalon áll-e
+     (`DAT_000a4928`) és a nézet iránya (`DAT_000b7f04`, előjel). Ez még nincs ellenőrizve; a port egyszerű 180 − forgása csak egy esetet fed le.
 2. **Menük** (lásd „Menük”): a DOS-os videókodekek (logók, bevezető, harcosválasztó előnézete), harcosválasztók, bolygóképernyő (3D),
    torna.
 3. **Színezés**: kész a DOS-os anyagértékekkel és fényiránnyal (lásd az összevető táblát); a csillanás színe (most 127) tipp,
