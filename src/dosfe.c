@@ -1303,13 +1303,63 @@ static int g_hi_ok;
 static uint16_t g_combo[10] = { 2307, 1026, 514, 770, 1282, 1793, 1025, 2049, 1537, 257 };   /* 0x9a16c: harcos << 8 | találat */
 int64_t dosfe_total_pit;                    /* a ladder meccseinek összideje PIT-órajelben (a main.c gyűjti; 0xb8434 + 0xb8438) */
 
-static void hi_path(char *out, size_t n)
+static void pref_path(char *out, size_t n, const char *name)
 {
     const char *d = getenv("FX_PREFDIR");
-    if (d) { snprintf(out, n, "%s/hiscores.dat", d); return; }
+    if (d) { snprintf(out, n, "%s/%s", d, name); return; }
     char *pp = SDL_GetPrefPath("FXFighter", "DOS");
-    snprintf(out, n, "%shiscores.dat", pp ? pp : "");
+    snprintf(out, n, "%s%s", pp ? pp : "", name);
     if (pp) SDL_free(pp);
+}
+
+static void hi_path(char *out, size_t n) { pref_path(out, n, "hiscores.dat"); }
+
+/* AUTOSAVE STATS: a statisztika (0xb7fbc) a DOS-os fight/statinfo.dat formátumában, a beállítások mappájában.
+ * 2 játékos × 9 harcos × 0x18 bájt: +0 győzelem, +2 vereség (int16), utána öt menetszámláló (int32, a port nem vezeti őket,
+ * a beolvasottakat változatlanul visszaírja); minden bájt ~b + 7 (0x1c58a ment, 0x1c67c tölt) */
+static uint8_t g_stat_rest[2][9][20];
+
+static void stats_load(int autosave)        /* 0x1c67c: kikapcsolt mentésnél nulláz (0x1d5a3) */
+{
+    memset(g_stat_rest, 0, sizeof g_stat_rest);
+    if (!autosave) return;
+    char p[1100]; pref_path(p, sizeof p, "statinfo.dat");
+    FILE *f = fopen(p, "rb");
+    if (!f) return;
+    uint8_t r[0x18];
+    for (int pl = 0; pl < 2; pl++)
+        for (int k = 0; k < 9; k++) {
+            if (fread(r, 1, sizeof r, f) != sizeof r) { fclose(f); return; }
+            for (int i = 0; i < 0x18; i++) r[i] = (uint8_t)~(uint8_t)(r[i] - 7);
+            g_stat_w[pl][k] = (int16_t)(r[0] | r[1] << 8);
+            g_stat_l[pl][k] = (int16_t)(r[2] | r[3] << 8);
+            memcpy(g_stat_rest[pl][k], r + 4, 20);
+        }
+    fclose(f);
+}
+
+static void stats_save(void)                /* 0x1c58a */
+{
+    char p[1100]; pref_path(p, sizeof p, "statinfo.dat");
+    FILE *f = fopen(p, "wb");
+    if (!f) return;
+    uint8_t r[0x18];
+    for (int pl = 0; pl < 2; pl++)
+        for (int k = 0; k < 9; k++) {
+            r[0] = (uint8_t)g_stat_w[pl][k]; r[1] = (uint8_t)((uint16_t)g_stat_w[pl][k] >> 8);
+            r[2] = (uint8_t)g_stat_l[pl][k]; r[3] = (uint8_t)((uint16_t)g_stat_l[pl][k] >> 8);
+            memcpy(r + 4, g_stat_rest[pl][k], 20);
+            for (int i = 0; i < 0x18; i++) r[i] = (uint8_t)(~r[i] + 7);
+            fwrite(r, 1, sizeof r, f);
+        }
+    fclose(f);
+}
+
+/* kilépés a menükből (0x1d915 vége): bekapcsolt AUTOSAVE STATS mellett ment */
+static int dosfe_quit(void)
+{
+    if (H.config) { DosFeCfg c; H.config(&c, DOSFE_CFG_GET); if (c.autosave) stats_save(); }
+    return DOSFE_QUIT;
 }
 
 static void hi_load(void)
@@ -2625,8 +2675,15 @@ int dosfe_run(int result, DosFeFight *out)
     static int intro_n;                     /* 0x9707e: a bemutató utáni videó sorszáma */
     int cont = result > 0 && (result & DOSFE_RES_CONT);       /* a vesztes a folytatást választotta */
     if (result > 0) result &= ~DOSFE_RES_CONT;
+    static int stats_ok;
+    if (!stats_ok) {                        /* az indulásnál (0x1d915: 0x1c67c) */
+        stats_ok = 1;
+        DosFeCfg c; memset(&c, 0, sizeof c);
+        if (H.config) H.config(&c, DOSFE_CFG_GET);
+        stats_load(c.autosave);
+    }
     for (;;) {
-        if (g_quit) return DOSFE_QUIT;
+        if (g_quit) return dosfe_quit();
         switch (g_state) {
         case 9:                             /* logók */
             play_video("fight/video/gte.brp", 0, 1, 1);
@@ -2650,7 +2707,7 @@ int dosfe_run(int result, DosFeFight *out)
         case 0xd:
             g_phase = 0;
             music_play(2);
-            if (title_menu() < 0) return DOSFE_QUIT;
+            if (title_menu() < 0) return dosfe_quit();
             break;
         case 0xe:                           /* bemutató harc: előtte a harcos ismertetője (0x1c194), utána a rekordtábla (0x1cf93) */
             if (g_phase == 0) {
@@ -2818,6 +2875,9 @@ int dosfe_run(int result, DosFeFight *out)
               if (img) { pal_from(img, 0x100); pal_apply(); memcpy(g_screen, img + 800, SCR_N); flip(); flip(); } }
             g_state = 0xd;
             break;
+        case 0x28:                          /* teszt: a statisztika képernyője, utána kilépés a rendes úton (AUTOSAVE: mentés) */
+            stats_screen();
+            return dosfe_quit();
         case 0x27: {                        /* teszt: egy kitalált 8 fős torna végeredménye (FX_DOSFE_TOURN=4 a 4 fősé) */
             int n = getenv("FX_DOSFE_TOURN") ? atoi(getenv("FX_DOSFE_TOURN")) : 8;
             names_load();

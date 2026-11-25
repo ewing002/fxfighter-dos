@@ -359,7 +359,12 @@ static int fighter_load(Fighter *f, int id, const Rgb *pal)
     int alt = (f == &g_f[1] && g_f[0].id == id && getf("fight/fighters/fm%db.dat", id, NULL)
                && (getf("fight/fighters/f%db.cmp", id, NULL) || !getf("fight/fighters/f%d.cmp", id, NULL)));
     size_t sz;
-    const uint8_t *d = getf(alt ? "fight/fighters/fm%db.dat" : "fight/fighters/fm%d.dat", id, &sz);
+    /* DOS (0x15xxx): DETAIL LOW (0x9396c[játékos] == 0) a low-poly fl%d.dat, HIGH az fm%d.dat; ha nincs meg, az f%d.dat */
+    int low = g_dos && !g_cfg.lod[f == &g_f[1]];
+    const uint8_t *d = NULL;
+    if (low) d = getf(alt ? "fight/fighters/fl%db.dat" : "fight/fighters/fl%d.dat", id, &sz);
+    if (!d) d = getf(alt ? "fight/fighters/fm%db.dat" : "fight/fighters/fm%d.dat", id, &sz);
+    if (!d && g_dos) d = getf("fight/fighters/f%d.dat", id, &sz);
     if (!d) return 0;
     f->nparts = model_load_all(d, sz, f->parts, MAX_PARTS);
     if (id == 12) jerzan_body(f);
@@ -746,6 +751,7 @@ static void dos_msg(const char *name, float x, float y)
 static void draw_hud_dos(int w, int h)
 {
     ui_begin_dos(w, h);
+    if (g_cfg.wide) glTranslatef(0, 32, 0);         /* SCREEN WIDE: a HUD a sáv tetejéhez igazodik (0x13f01: g_view + 0x16 = 0x20) */
     const Sprite *pan = ui_dos("panel");
     ui_draw_sub(pan, 0, 0, 134, 24, 2, 3);                 /* a keret két fele */
     ui_draw_sub(pan, 134, 0, 134, 24, 184, 3);
@@ -981,9 +987,17 @@ static void render(int w, int h)
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     if (!g_game) draw_background_flat(w, h);
 
+    int vh = h;
+    if (g_dos && g_game && g_cfg.wide) {            /* DOS SCREEN WIDE (0x9a0c3): a 3D nézet a 320×200-as kép 32..167. sora (0x88 sor),
+                                                     * a képarány 1,46 helyett 2,37 (0x9a1bb), a függőleges látószög marad: oldalt több látszik */
+        float sc = (float)h / 480.0f; if (640.0f * sc > (float)w) sc = (float)w / 640.0f;
+        float H = 480.0f * sc, oy = ((float)h - H) * 0.5f;
+        vh = (int)(H * 136.0f / 200.0f + 0.5f);
+        glViewport(0, (int)((float)h - (oy + H * 168.0f / 200.0f) + 0.5f), w, vh);
+    }
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
-    float aspect = (float)w / (float)(h ? h : 1), zn = 0.05f;
+    float aspect = (float)w / (float)(vh ? vh : 1), zn = 0.05f;
     float th = tanf(cam_fov_v(aspect) * 0.5f / 57.29578f);
     glFrustum(-zn * th * aspect, zn * th * aspect, -zn * th, zn * th, zn, 160.0f);
     glMatrixMode(GL_MODELVIEW);
@@ -3378,7 +3392,8 @@ int main(int argc, char **argv)
                 else if (!g_debug_fight && k >= SDLK_F1 && k <= SDLK_F6) {   /* 0x4414c7: detail keys in a fight */
                     static const int SLOT[6] = { 0, 2, 1, 3, 4, 6 };       /* F1/F2 texture, F3/F4 shading P1/P2 */
                     int d = SLOT[k - SDLK_F1];
-                    if (d == 4) g_cfg.det[4] = (g_cfg.det[4] + 1) % 3;      /* F5: floor texture off / tx / per */
+                    if (g_dos && k == SDLK_F6) g_cfg.wide ^= 1;              /* DOS (0x40): SCREEN FULL / WIDE */
+                    else if (d == 4) g_cfg.det[4] = (g_cfg.det[4] + 1) % 3;      /* F5: floor texture off / tx / per */
                     else g_cfg.det[d] ^= 1;                                  /* F6: background on / off */
                 }
                 else if (k == SDLK_F1) { g_game = !g_game; if (g_game) { g_yaw = -1.5708f; g_pitch = 0.28f; g_dist = 3.6f; } }

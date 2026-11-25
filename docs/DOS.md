@@ -223,7 +223,7 @@ Az 1 játékos módban a győzelmek száma `0x96879`, a legyőzöttek bitjei `0x
 - Tartalom: STATISTICS; PLAYER 1 / PLAYER 2; W L oszlopok harcosonként (1–8), TOTAL; a bajnoknál CHAMPION! vagy „n WINS” (egymás után nyert meccsek,
   `0x9a181` / `0x9a183`); „F1 - RESET STATISTICS”. F1 töröl, más gomb továbblép.
 - Az adatok: `0xb7fbc`, játékosonként (2 × 0xd8) és harcosonként (0x18) rekord: győzelem, vereség (2 short), utána menetenkénti számlálók (nem látszanak).
-  A `fight/statinfo.dat` ugyanez kódolva (bájt = ~(b − 7)); a port egyelőre csak memóriában tartja, a menetenkénti számlálókat nem vezeti.
+  A `fight/statinfo.dat` ugyanez kódolva (bájt = ~(b − 7)); a port bekapcsolt AUTOSAVE STATS mellett menti (lásd „Beállítások”), a menetenkénti számlálókat nem vezeti.
 
 ### Meccs előtti képernyő (`0x236d8`, kész: `vs_screen`)
 - `front/seltvs.cmp` (VS felirat, két ablak), a két harcos videója (54,40) és (186,40), 0x80 / 0xc0 palettaeltolással, 30 képkocka/mp;
@@ -274,8 +274,17 @@ Az 1 játékos módban a győzelmek száma `0x96879`, a legyőzöttek bitjei `0x
   szünet F12 (`0x58`). A sorrend megegyezik a port `g_keys` tömbjével (ATTACK = előre, RETREAT = hátra).
 - JOYSTICK (`0x222e0`, `front/configjs.cmp`): az eredeti analóg botkalibrálás (DOS joystick-port); a port SDL-kontrollert használ,
   ennek nincs megfelelője, ezért a menüpont nem csinál semmit. A kontroller kiosztása rögzített (lásd „Vezérlés”).
-- A portból hiányzik: a DETAIL LOW (a low-poly `fl%d.dat` betöltése) és a SCREEN WIDE hatása (az érték megmarad, nem hat),
-  az AUTOSAVE STATS (a `statinfo.dat` mentése).
+- DETAIL LOW/HIGH (`0x9396c[játékos]`, kész: `fighter_load`): 0 = a low-poly `fl%d.dat` (tükörmeccsben a 2. játékosnak `fl%db.dat`),
+  1 = `fm%d.dat`; ha egyik sem töltődik be, az `f%d.dat` a tartalék. Az eredeti alapértéke a gép sebességétől függ (`0xa4830 < 70000`), a port alapja HIGH.
+- SCREEN FULL/WIDE (`0x9a0c3` / `0x93974`, kész: `render`, `draw_hud_dos`): WIDE-nál a 3D nézet a 320×200-as kép 32..167. sora
+  (`g_view + 0x16` = 0x20, `+ 0x1a` = 0x88), a képarány 1,46 helyett 2,37 (`0x9a1bb`: 0x175c2 → 0x25eb8), a függőleges látószög
+  marad, így oldalt több látszik és a harcosok kisebbek; a HUD 32 sorral lejjebb, a sáv tetejére kerül (`0x13f01`). Harc közben az F6 (0x40) váltja
+  (a Turbóban az F6 a háttér volt).
+- AUTOSAVE STATS (`0x93984`, kész: `stats_load` / `stats_save` a `dosfe.c`-ben): a statisztika (`0xb7fbc`) a DOS-os `fight\statinfo.dat`
+  formátumában, a port beállítások-mappájában (`statinfo.dat`): 2 játékos × 9 harcos × 0x18 bájt (+0 győzelem, +2 vereség int16, utána öt
+  menetszámláló int32, amit a port nem vezet, de a beolvasottat változatlanul visszaírja), minden bájt `~b + 7`. Indításkor tölt (`0x1c67c`;
+  kikapcsolt mentésnél nulláz, `0x1d5a3`), kilépéskor ment (`0x1c58a`, a `0x1d915` vége). Teszt: `FX_DOSFE_STATE=0x28` (a statisztika
+  képernyője, utána a rendes kilépés).
 
 ### Harcos-ismertető (`0x1c194`; kész: `info_screen`)
 - A bemutató harc előtt (a következő bemutató-harcosról), CD 0: `front/playinfo.cmp` (paletta + háttér; a névsáv a `0x10ea0`-tól, 14 sor / harcos,
