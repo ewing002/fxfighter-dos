@@ -133,6 +133,26 @@ A nem használt képekhez (DRAW, SUDDEATH, CONTINUE) a megfelelő játékmenet-�
   a harcos a harc vonalán kifelé csúszik (5 cm-es lépésekben, tickenként legfeljebb 10-szer). Az eredeti DOS-os viselkedéssel nem vetettük össze.
 - Teszt: `--demo --arena 1 --p1 1 --p2 4 --ticks -15 --screenshot ro.ppm` (a kiesés után 15 tickkel készít képet).
 
+## Indító (DOS)
+- `launcher/dos_launcher.c` (Win32, MinGW): külön indító a DOS-os porthoz. A beállításokat a DOS-os mappába írja: `%APPDATA%\FXFighter\DOS\options.cfg`
+  (`FX_PREFDIR` felülírja). A fájl ismeretlen soraihoz (`key1..12`, `detail1..7`, `pause_key`) nem nyúl.
+- Beállítások: teljes képernyő, VSync, SCREEN WIDE, statisztika-mentés, részletes modell P1/P2, zene és hangeffektek (0–10), nehézség (0–7),
+  játékseb. (0–3: `*` … `****`), hendikep P1/P2 (1–8), kieséses győzelem, ring-védelem, rezgés, kihívó, gyors folytatás.
+- A launcher a `fxfighter.exe` mellett van, a FIGHT.EXE és a FIGHT\ mappa ugyanott. Az indító a játékot paraméter nélkül indítja.
+- Fordítás (a `D:i\compiled\Fx Fighter\` mappába):
+  `windres -i launcher/dos_launcher.rc -o res.o` majd
+  `gcc -O2 -municode -mwindows launcher/dos_launcher.c res.o -o fxfighter-dos-launcher.exe -lcomctl32 -lshell32 -lole32 -luuid`.
+- Teszt: `fxfighter-dos-launcher.exe --check` (beolvassa és visszaírja a beállításokat, 0-val lép ki).
+- Nincs benne a billentyűkiosztás szerkesztése (a játékbeli menü és a `key1..12` sorok használhatók).
+
+## Fekvő harcos a talajon (saját javítás)
+- A talajszintet a legalacsonyabb csúcs adta (`lowest_joint`); fekvő harcosnál (a legyőzött, mozdulat stance 7) egyetlen kilógó testrész
+  (Sheba 14-es, Venam 10-es, Cyben 14-es része) a talajon tartotta a testet, a többi rész 0,1–0,2 magasan lebegett. DOS módban a fekvő
+  harcosnál a **második legalacsonyabb testrész** a talajszint (`lowest_support`; a medence ruhadarabjait itt is kihagyja). A kilógó
+  rész ezért legfeljebb 0,06–0,2-vel süllyed a talajba. Az eredeti DOS-os viselkedéssel nem vetettük össze.
+- Teszt: `FX_KO=1 FX_LIETRACE=1 fxfighter --demo --arena 1 --p1 1 --p2 2 --ticks -200 --screenshot x.ppm` részenként kiírja a legalacsonyabb
+  csúcs magasságát a legyőzött harcosnál (`FX_KO`: a kép a KO után, nem csak kieséskor készül).
+
 ## Zene (kész a harci részre)
 - A CD-lejátszás MSCDEX-en át (int 2Fh, `0x1510`): `0x33690(meghajtó, sáv)` indít, `0x3378c` újraindítja, ha véget ért
   (automatikus ismétlés; a `-r` kapcsoló kikapcsolja), `0x338ee` leállít; a közös belépő `0x3389b(sáv)`:

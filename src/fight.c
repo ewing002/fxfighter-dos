@@ -911,6 +911,53 @@ static float lowest_joint(const Fight *f, int i)
 
 static float outside(const float c[3], float half);
 
+/* DOS port (saját javítás): fekvő harcosnál egyetlen kilógó testrész (pl. egy kéz vagy a haj) a talajon tartotta a testet,
+ * a többi rész 0,1 magasan lebegett (Sheba, Venam, Cyben). Itt a második legalacsonyabb testrész a talajszint:
+ * a kilógó rész legfeljebb a lebegés mértékével süllyed a talajba. A medence ruhadarabjait itt is kihagyja. */
+static float lowest_support(const Fight *f, int i)
+{
+    const Player *p = &f->p[i];
+    const AniFrame *fr = player_frame(p);
+    if (!fr || !p->mesh || p->nmesh <= 0) return lowest_joint(f, i);
+    float base = root_h(p) + p->z, m1 = 1e9f, m2 = 1e9f;
+    int nb = p->nmesh < ANI_MAX_BONES ? p->nmesh : ANI_MAX_BONES;
+    for (int b = 0; b < nb; b++) {
+        const Model *m = &p->mesh[b];
+        if (!m->nverts) continue;
+        float M[4][3], mn = 1e9f; ani_bone_matrix(fr, b, M);
+        for (int k = 0; k < m->nverts; k++) {
+            const Vec3 *v = &m->verts[k];
+            if (b == 7 && (v->y < -0.15f || v->z < -0.16f)) continue;      /* ugyanaz a szűrő, mint a lowest_joint-ban */
+            float z = v->x * M[0][2] + v->y * M[1][2] + v->z * M[2][2] + M[3][2];
+            if (z < mn) mn = z;
+        }
+        if (mn < m1) { m2 = m1; m1 = mn; } else if (mn < m2) m2 = mn;
+    }
+    return (m2 < 1e8f ? m2 : m1) + base;
+}
+
+/* teszt (FX_LIETRACE): a legalacsonyabb csúcs szűrő nélkül, hogy látszódjon, mennyit lóg a test a talaj fölött */
+static float lowest_all(const Fight *f, int i, int *part)
+{
+    const Player *p = &f->p[i];
+    const AniFrame *fr = player_frame(p);
+    float mn = 1e9f;
+    if (!fr || !p->mesh) return 0;
+    float base = root_h(p) + p->z;
+    int nb = p->nmesh < ANI_MAX_BONES ? p->nmesh : ANI_MAX_BONES;
+    for (int b = 0; b < nb; b++) {
+        const Model *m = &p->mesh[b];
+        if (!m->nverts) continue;
+        float M[4][3]; ani_bone_matrix(fr, b, M);
+        for (int k = 0; k < m->nverts; k++) {
+            const Vec3 *v = &m->verts[k];
+            float z = v->x * M[0][2] + v->y * M[1][2] + v->z * M[2][2] + M[3][2];
+            if (z < mn) { mn = z; if (part) *part = b; }
+        }
+    }
+    return mn + base;
+}
+
 /* Keeps the fighter on the floor (the landing code around FUN_00440f42 / a8290 aligns the
  * lowest foot with the floor height under the fighter). Out of the ring: falls with gravity
  * onto the lower ground at the arena's fall depth, or further if there is nothing below. */
@@ -962,6 +1009,29 @@ static void ground(Fight *f, int i)
     }
     p->vz = 0;
     float low = lowest_joint(f, i);
+    if (f->dos && f->winner >= 0 && f->winner != i && (cur_move(p)->stance & 0x1f) == 7) low = lowest_support(f, i);   /* a legyőzött fekszik (stance 7) */
+    if (getenv("FX_LIETRACE") && f->winner >= 0 && f->winner != i && f->round_age % 20 == 0) {
+        int part = -1; float all = lowest_all(f, i, &part);
+        printf("lie P%d move %d stance %d clip %d (%s) frame %d z %.3f lowest(filtered) %.3f lowest(all) %.3f part %d\n", i + 1, p->move, cur_move(p)->stance & 0x1f, p->clip,
+               cur_clip(p) ? cur_clip(p)->name : "-", p->frame, p->z, low, all, part);
+        {   /* részenként a legalacsonyabb csúcs (a talaj = 0) */
+            const AniFrame *fr = player_frame(p);
+            float base = root_h(p) + p->z;
+            printf("   parts:");
+            for (int b = 0; fr && b < p->nmesh && b < ANI_MAX_BONES; b++) {
+                const Model *m = &p->mesh[b];
+                if (!m->nverts) continue;
+                float M[4][3], mn = 1e9f; ani_bone_matrix(fr, b, M);
+                for (int k = 0; k < m->nverts; k++) {
+                    const Vec3 *v = &m->verts[k];
+                    float z = v->x * M[0][2] + v->y * M[1][2] + v->z * M[2][2] + M[3][2];
+                    if (z < mn) mn = z;
+                }
+                printf(" %d:%.2f", b, mn + base);
+            }
+            printf("\n");
+        }
+    }
     if (low < 0) p->z -= low;
     else if (p->z > 0 && p->land_snap) p->z -= fminf(p->z, low);   /* after a jump: straight onto the floor */
     else if (p->z > 0) p->z -= fminf(fminf(p->z, low), 0.07f);

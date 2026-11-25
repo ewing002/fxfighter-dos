@@ -3298,7 +3298,7 @@ int main(int argc, char **argv)
                 fight_tick(&g_fight); match_tick(); camera_step(0); fx_tick();
                 g_fight.nsnd = 0;
                 if (after > 0) after--;
-                if (after < 0 && g_fight.winner >= 0 && g_fight.ko_reason == 1) { after = -ticks; printf("ring out at tick %d\n", t); }
+                if (after < 0 && g_fight.winner >= 0 && (getenv("FX_KO") || g_fight.ko_reason == 1)) { after = -ticks; printf("ring out / KO at tick %d\n", t); }   /* FX_KO: bármilyen vég (a legyőzött fekszik) */
             }
         }
         int wait_end = 0, rounds = 0, stuck[2] = { 0, 0 }, smove[2] = { -1, -1 }, ssp[2] = { -1, -1 }, sfr[2] = { -1, -1 };
