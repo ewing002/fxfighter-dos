@@ -1500,6 +1500,37 @@ static const float DOS_MOVECAM[70][3] = {
         {60,30,8},{120,30,8},{150,30,8},{30,40,8},{60,40,8},{120,40,8},{150,40,8},{150,40,8},
         {30,20,3},{30,60,3},{0,0,0},{0,0,0},{0,0,0},{0,0,0} };
 
+/* DOS (0x27a33): a harcos háttal áll-e az ellenfelének (a függő 0xd8-as megfordulással együtt). A DOS a két harcos vonalon mért
+ * távolságát (P2 − P1) 65536-tal szorozva kerekíti; ha ez 0, mindkét jelző 1 (0xa4928 / 0xa492c). */
+static int dos_faces_away(int i)
+{
+    long v = lroundf((g_fight.p[1].s - g_fight.p[0].s) * 65536.0f);
+    if (v == 0) return 1;
+    const Player *p = &g_fight.p[i];
+    int eff = p->turn_flag ? -p->face : p->face;    /* 0x2a3d0 előtt: b7f14 (0xd8) megfordítja az előjelet */
+    return !(eff * (i ? -v : v) > 0);
+}
+
+/* DOS (0x2a3d0): a mozdulat-kamera forgásának tükrözése a kamerát kérő harcos (who) szerint. A DOS a vonal saját irányához
+ * méri a forgást (0x2bd0f: acos a vonal mátrixából), nem teszi balra az 1. harcost; a port kerete (camera_step) igen, így P2 − P1 < 0
+ * esetén a port képe az alapnézettel együtt a DOS-os kép 180 fokkal elforgatottja: a forgás ugyanaz a szám, átváltás nélkül */
+static float dos_mirror_yaw(float y, int who)
+{
+    float dir = g_fight.p[1].s - g_fight.p[0].s;   /* DAT_000b7f04 */
+    int away = dos_faces_away(who);
+    if (who == 0) {
+        if (dir >= 0) { if (away) y = 180.0f - y; }
+        else if (!away) y = 180.0f - y;
+    } else {
+        if (dir >= 0) y = away ? 360.0f - y : y + 180.0f;
+        else          y = away ? y + 180.0f : 360.0f - y;
+    }
+    return y;
+}
+
+static int g_cm_who;                               /* DOS: a mozdulat-kamerát kérő harcos (0x2a3d0 param_1) */
+static int g_cm_p2set;                             /* teszt (FX_CAMSTOP): a 2. harcos mozdulat-kamerái eddig */
+
 static void cam_set_preset(int k, int focus, int mode)
 {
     g_cm_mode = mode; g_cm_focus = focus; g_cm_auto = (k == 0);
@@ -1508,6 +1539,9 @@ static void cam_set_preset(int k, int focus, int mode)
         const float *c = DOS_MOVECAM[(k - 1000) % 70];
         if (c[2] > 0) { g_cm_ty = c[0]; g_cm_tp = c[1]; g_cm_td = c[2]; }
         g_cm_rate = 30;
+        g_cm_ty = dos_mirror_yaw(g_cm_ty, g_cm_who);
+        if (k == 1000 && fabsf(g_cm_ty - g_cm_yaw) > 180.0f) g_cm_yaw += g_cm_ty - g_cm_yaw >= 0 ? 360.0f : -360.0f;   /* a 0. elemnél: ±360 */
+        return;                              /* a Turbo-féle 180 − forgás tükrözés helyett */
     }
     if (focus == 1) g_cm_ty = 180.0f - g_cm_ty;          /* mirrored for the fighter on the right */
 }
@@ -1575,7 +1609,9 @@ static void camera_step(int snap)
         if (g_dos && k != g_cm_preset) {     /* DOS (0x2a9xx): 0x30 fölött a 8-as csoportból véletlen, az index a 70 elemű táblába */
             int kk = k >= 0x30 ? (mc & 0x78) + (rand() & 7) : k;
             g_cm_preset = k;
+            g_cm_who = who; if (who == 1) g_cm_p2set++;
             cam_set_preset(1000 + kk % 0x46, (mc & 0x80) ? who : -1, (mc & 0x80) ? 1 : 2);
+            if (getenv("FX_CAMTRACE")) printf("%d move cam: P%d preset %d away %d dir %.2f -> yaw %.0f pitch %.0f dist %.1f\n", g_fight.round_age, who + 1, kk % 0x46, dos_faces_away(who), g_fight.p[1].s - g_fight.p[0].s, g_cm_ty, g_cm_tp, g_cm_td);
         } else if (k != g_cm_preset) {
             if ((mc & 0x40) && k >= 0x40) k = ((rand() & 7) + (mc & 0x38)) & 0x7f;
             g_cm_preset = mc & 0x7f;
@@ -3240,6 +3276,7 @@ int main(int argc, char **argv)
                 if (t % 6 == 0) g_fight.p[0].in = (unsigned)rand() & 0x3f;
             }
             fight_tick(&g_fight); match_tick(); camera_step(0); fx_tick(); g_fight.nsnd = 0;
+            { static int after; if (getenv("FX_CAMSTOP") && g_cm_p2set && ++after >= atoi(getenv("FX_CAMSTOP"))) break; }   /* teszt: kép a 2. harcos mozdulat-kamerája után */
             if (getenv("FX_STUCK"))       /* teszt: egy harcos sokáig ugyanabban az állapotban (mozdulat, rekord, képkocka) */
                 for (int i = 0; i < 2; i++) {
                     const Player *pl = &g_fight.p[i];

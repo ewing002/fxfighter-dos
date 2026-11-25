@@ -75,12 +75,10 @@ A Turbo repó `turbo` néven távoli tárolóként van beállítva, a közös gi
    - Kamera: a DOS-ban több tábla van: `0x99b5d` (6 alapnézet), `0x99c07` (a mozdulatok kamerái, 66 elem: a Turbo 128-as táblájának a 15. elemtől
      kezdődő része, az 1. elemtől: a DOS n. eleme = a Turbo n + 15.; a 0. elem 90 / 87,18 / 3), `0x99f5b` (a kör eleji nézetek, kész). A mozdulat-kamerák kész (`DOS_MOVECAM`, `cam_set_preset`):
      a két harcos 0x21. bájtja közül a nagyobb; 0x30-tól a 8-as csoportból véletlen; az index mod 70; 0x80: a harcosra fókuszál (minden tengely), különben csak a
-     forgás és a szög változik; sebesség 30. Hátra van: a tükrözés pontos képlete (`0x2a3d0`, a 0x912xx állandók; a port a 180 − forgás tükrözést használja) és
+     forgás és a szög változik; sebesség 30. A tükrözés (`0x2a3d0`) kész, lásd lent a „Tükrözés” részt. Hátra van:
      a 6 alapnézet (`0x2a30d`) használata. Megállapítás: a `0x2a30d(0)` a `0x99b5d` 0. sorát (90 fok, 95, 3) állítja célként, és ezt hívja a
      mozdulat-kamera végén (`0x2d…`, a `DAT_00099b49` törlésénél). A portban ennek a helyén az automatikus képlet áll (`auto_pitch`, `auto_dist`). Ez
      eltérés, de nincs kipróbálva, melyik nézet látszik a DOS-ban a mozdulat után; ezt élő összevetéssel kell eldönteni.
-     A tükrözés (`0x2a3d0`): a forgást a 0x91270–0x912d4 állandók (180, 90, 270) szerint tükrözi, attól függően, hogy a harcos a jobb oldalon áll-e
-     (`DAT_000a4928`) és a nézet iránya (`DAT_000b7f04`, előjel). Ez még nincs ellenőrizve; a port egyszerű 180 − forgása csak egy esetet fed le.
 2. **Menük** (lásd „Menük”): a DOS-os videókodekek (logók, bevezető, harcosválasztó előnézete), harcosválasztók, bolygóképernyő (3D),
    torna.
 3. **Színezés**: kész a DOS-os anyagértékekkel és fényiránnyal (lásd az összevető táblát); a csillanás színe (most 127) tipp,
@@ -350,3 +348,21 @@ Az 1 játékos módban a győzelmek száma `0x96879`, a legyőzöttek bitjei `0x
   gombnyomásokkal. 2026-11: mind a 81 párosításban (gép–gép és véletlen gombok, párosításonként 70–120 kör) hiba nélkül futott.
   Fagyáskor a főszál hívási láncát is kiírja (`src/wdstack.c`: a figyelő szál megállítja a főszálat, és a `.pdata` alapján
   visszagörgeti a vermét); a saját exe címei: `addr2line -f -i -p -e build-win/fxfighter.exe <cím>` (a build `-g`-vel fordul).
+
+### Tükrözés (`0x2a3d0`, `0x27a33`; kész: `dos_mirror_yaw`, `dos_faces_away` a `main.c`-ben)
+- Konstansok (a FIGHT.EXE-ből, `le.py`): `0x91270` = 180, `0x91284` = 90, `0x91288` = 270, `0x9128c` = 180, `0x91290` = 180,
+  `0x91294` = 90, `0x91298` = 270, `0x9129c` = 90, `0x912a0` = 90, `0x912c4` = 180, `0x912d0` = 90, `0x912d4` = 90;
+  a `0x912a8` / `0x912b0` qword −360 / +360.
+- Nézetirány: `DAT_000b7f04` = P2 − P1 a vonalon (`0x98312 − 0x9830e`; a portban `p[1].s − p[0].s`).
+- A „háttal áll” jelző (`0xa4928` / `0xa492c`, `0x27a33`; Ghidra elrejti, a gépi kódból): `v = round(dir · 65536)`, a 0xd8-as
+  megfordulás (`b7f14`, a portban `turn_flag`) negálja; az irány (`0x982fe` / `0x98302`, 0x8000 = a port `face = +1`, 0 = `face = −1`)
+  alapján 0, ha a harcos az ellenfele felé néz, különben 1; `v == 0` esetén mindkettő 1.
+- A forgás (`param_1` = a kamerát kérő harcos, mindig, nem csak fókusznál): 1. harcos: dir ≥ 0 és háttal: `180 − yaw`; dir < 0 és nem háttal:
+  `180 − yaw`. 2. harcos: dir ≥ 0: nem háttal `yaw + 180`, háttal `360 − yaw`; dir < 0: nem háttal `360 − yaw`, háttal `yaw + 180`.
+  A 0. elemnél, ha a cél és a jelenlegi forgás több mint 180 fokra van, a jelenlegit ±360-nal tolja.
+- Keret: a DOS a vonal saját irányához méri a forgást (`0x2bd0f`: acos a vonal mátrixából, `0x9a08f + 0x28/0x2c`), nem teszi balra az
+  1. harcost; a port (`camera_step`) igen. Így dir < 0 esetén a port képe az alapnézettel együtt a DOS-os kép 180 fokkal elforgatottja,
+  és a mozdulat-kamera forgása átváltás nélkül ugyanaz a szám. Eltérés marad: a DOS alapnézete oldalcsere után a vonal ugyanazon oldalán
+  marad (az 1. harcos jobbra kerül), a porté átfordul; ezt élő összevetéssel kell eldönteni.
+- A Turbo-féle `focus == 1 → 180 − yaw` szabály a DOS-ban nem fut. Teszt: `FX_CAMTRACE=1` kiírja a mozdulat-kamerákat (harcos, elem, jelző, dir,
+  forgás); `FX_CAMSTOP=<n>` a képernyőkép-módban a 2. harcos első mozdulat-kamerája után n tickkel készít képet (a győztes 2. harcos így szemből látszik).
