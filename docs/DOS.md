@@ -26,7 +26,7 @@ A Turbo repó `turbo` néven távoli tárolóként van beállítva, a közös gi
 | HUD | `boutgfx/<név>.cmp` nyers képek, a méretük és a helyük a kódban, 320×200-as képernyőre | `boutgfx/*.pix` | `draw_hud_dos`, `ui_load_bout_dos` |
 | Menük | 2D képernyők (`front/*.cmp`, `fighters/planets*`) | 3D szkript-VM | **hiányzik** (`fe3d*` nem használható) |
 | Sprite-effektek | nincsenek (`sfx/*.slb` nincs), így nincs teleport sem: a harcosok a kör elejétől látszanak | | kimarad (`g_tele = 0`) |
-| Kör eleji kamera | messziről indul és beáll a helyére a ROUND / FIGHT alatt | a Turbóban a teleport takarja | `camera_step`: a nagyítás `1 + k·(1 − u)²`, k = 1,6 (becslés képről, `FX_INTROZOOM`), u = a kör kora / a kezdési késleltetés; az eredeti görbéje még nincs kiolvasva |
+| Kör eleji kamera | `0x2a77f`: a `0x99f5b` táblából (forgás, szög a függőlegestől, távolság, sebesség) az 1. körben a 0. vagy 1. (felülről, 30 egység magasról), a többiben a 2–6. közül véletlenül; innen ereszkedik a megszokott nézetbe | a Turbóban a teleport takarja | kész: `camera_step` (`s_intro`), a port `ease` függvényével (lépésenként a különbség / sebesség) |
 | Videók (`.brp`) | BRPP 1-es verzió | 2-es verzió | nincs ellenőrizve |
 | Zene | 31 sáv, Ogg Vorbis (44,1 kHz sztereó); harcban `3·aréna + 1` | 13 sáv, MP3; harcban `aréna + 2` | `music/trackNN.ogg` (libvorbisfile), `tools/copy_dos_music.py` |
 | Harcosok | 9 (`fm1`–`fm9`) + low-poly `fl%d.dat` (4 MB-os mód); a 8-asnak nincs textúrája | 11 + Jerzan | a textúra opcionális |
@@ -69,7 +69,13 @@ A Turbo repó `turbo` néven távoli tárolóként van beállítva, a közös gi
    - A `REACT_MOVE` táblát a DOS nem használja (a 0x93787-es egyezés véletlen). `VICTIM_PARTS` = a 0. osztály listája.
    - `LIMB_SETS`: a DOS-ban nincs ilyen tábla, a mozdulat 0x14. bájtja közvetlenül a támadó testrész (0–15, `0x295a5` / `0x2955c`); a port
      `LIMB_SETS` 0–15. sora pontosan ezt adja (a DOS-os mozdulatokban 16–23 nem fordul elő).
-   - Hátra van: a kamera-előbeállítások, a létratábla, az AI.
+   - AI: a táblák (`AI_RANGE` 0x93840, `AI_MUL` 0x9384c, `AI_ATTACK_P` 0x938c4, `AI_DEFEND_P` 0x938cc, `AI_SIT_W` 0x9391c, `AI_MASH` 0x93927) **azonosak**.
+   - Létratábla: a DOS-os menük saját sorrendje kész (`ladder_init`, `0x1d53e`); a Turbo-féle a DOS-os módban nem fut.
+   - Kamera: a DOS-ban több tábla van: `0x99b5d` (6 alapnézet), `0x99c07` (a mozdulatok kamerái, 66 elem: a Turbo 128-as táblájának a 15. elemtől
+     kezdődő része, az 1. elemtől: a DOS n. eleme = a Turbo n + 15.; a 0. elem 90 / 87,18 / 3), `0x99f5b` (a kör eleji nézetek, kész). A mozdulat-kamerák kész (`DOS_MOVECAM`, `cam_set_preset`):
+     a két harcos 0x21. bájtja közül a nagyobb; 0x30-tól a 8-as csoportból véletlen; az index mod 70; 0x80: a harcosra fókuszál (minden tengely), különben csak a
+     forgás és a szög változik; sebesség 30. Hátra van: a tükrözés pontos képlete (`0x2a3d0`, a 0x912xx állandók; a port a 180 − forgás tükrözést használja) és
+     a 6 alapnézet (`0x2a30d`) használata.
 2. **Menük** (lásd „Menük”): a DOS-os videókodekek (logók, bevezető, harcosválasztó előnézete), harcosválasztók, bolygóképernyő (3D),
    torna.
 3. **Színezés**: kész a DOS-os anyagértékekkel és fényiránnyal (lásd az összevető táblát); a csillanás színe (most 127) tipp,

@@ -1476,10 +1476,28 @@ static void fixed_view_key(SDL_Keycode k, int fine)
     }
 }
 
+/* DOS: a mozdulatok kamerái (0x99c07, 70 elem: forgás, szög a függőlegestől, távolság); a Turbo 128-as táblájának 15. elemtől
+ * kezdődő része (a DOS n. eleme = a Turbo n + 15., az 1. elemtől) */
+static const float DOS_MOVECAM[70][3] = {
+        {90,87.179,3},{5,60,2},{-252,66,3},{54,66,3},{-126,48,2},{10,84,2},{108,47,3},{48,65,3},
+        {2,90,2},{-36,60,2},{-204,54,3},{-18,45,3},{-252,66,3},{132,42,2},{150,40,3},{30,60,3},
+        {-33,72,2.4},{-18,54,3},{150,60,3},{42,27,3},{-6,78,2.6},{120,70,3},{150,70,3},{30,30,4},
+        {60,30,4},{120,30,4},{150,30,4},{30,40,4},{60,40,4},{120,40,4},{150,40,4},{30,60,4},
+        {60,60,4},{120,60,4},{150,60,4},{-6,90,2.5},{60,70,4},{120,70,4},{150,70,4},{30,30,5},
+        {6,90,3},{120,30,5},{150,30,5},{30,40,5},{60,40,5},{120,40,5},{150,40,5},{30,60,5},
+        {60,60,5},{120,60,5},{150,60,5},{30,70,5},{60,70,5},{120,70,5},{150,70,5},{30,30,8},
+        {60,30,8},{120,30,8},{150,30,8},{30,40,8},{60,40,8},{120,40,8},{150,40,8},{150,40,8},
+        {30,20,3},{30,60,3},{0,0,0},{0,0,0},{0,0,0},{0,0,0} };
+
 static void cam_set_preset(int k, int focus, int mode)
 {
     g_cm_mode = mode; g_cm_focus = focus; g_cm_auto = (k == 0);
     g_cm_ty = cam_preset(k, 0); g_cm_tp = cam_preset(k, 1); g_cm_td = cam_preset(k, 2); g_cm_rate = cam_preset(k, 3);
+    if (g_dos && k >= 1000) {                /* DOS: mozdulat-kamera a 0x99c07 táblából, 30-as sebességgel (0x2a3d0 hívása: 0x41f00000) */
+        const float *c = DOS_MOVECAM[(k - 1000) % 70];
+        if (c[2] > 0) { g_cm_ty = c[0]; g_cm_tp = c[1]; g_cm_td = c[2]; }
+        g_cm_rate = 30;
+    }
     if (focus == 1) g_cm_ty = 180.0f - g_cm_ty;          /* mirrored for the fighter on the right */
 }
 
@@ -1516,6 +1534,16 @@ static void camera_step(int snap)
     /* line angle: starts following when more than 30 degrees off, 1/32 of the error per tick */
     float target = atan2f(uy, ux) * 57.29578f;
     if (snap) { g_cam_line = target; g_cam_track = 0; g_cm_mode = 0; g_cm_preset = 0; g_cm_ringcam = 0; g_cm_focus = -1; g_cm_edge = 0; }
+    static int s_intro;                     /* DOS (0x2a77f): a kör eleji kamera innen ereszkedik a megszokott nézetbe */
+    if (snap && g_dos) {
+        /* 0x99f5b: forgás, szög a függőlegestől, távolság, sebesség; az 1. körben a 0. vagy 1. (felülről, 30 egység magasról),
+         * a többiben a 2..6. közül véletlenül */
+        static const float INTRO[8][4] = { { 180, -5, 30, 24 }, { 0, -5, 30, 24 }, { 180, 80, 20, 32 }, { 0, 80, 20, 32 },
+                                           { 270, 50, 34, 32 }, { -90, 50, 34, 32 }, { 90, 40, 32, 32 }, { 90, -5, 40, 32 } };
+        int k = g_round <= 1 ? (rand() & 1) : rand() % 5 + 2;
+        g_cm_yaw = INTRO[k][0]; g_cm_pitch = INTRO[k][1]; g_cm_dist = INTRO[k][2]; g_cm_rate = INTRO[k][3];
+        s_intro = 1;
+    }
     float d = wrap180(target - g_cam_line);
     if (d < -30 || d > 30) g_cam_track = 1;
     if (g_cam_track) {
@@ -1527,9 +1555,17 @@ static void camera_step(int snap)
     /* camera presets of the moves being played (throws, victory, defeat) */
     int mc = 0, who = 0;
     for (int i = 0; i < 2 && !mc; i++) if ((mc = player_move_cam(&g_fight.p[i])) != 0) who = i;
+    if (g_dos) {                            /* DOS (0x2a9xx): a két harcos kamerabájtja közül a nagyobb (egyenlőnél a 2. harcosé) */
+        int c0 = player_move_cam(&g_fight.p[0]), c1 = player_move_cam(&g_fight.p[1]);
+        if (c0 || c1) { mc = c0 > c1 ? c0 : c1; who = c0 > c1 ? 0 : 1; }
+    }
     if (mc) {
         int k = mc & 0x7f;
-        if (k != g_cm_preset) {
+        if (g_dos && k != g_cm_preset) {     /* DOS (0x2a9xx): 0x30 fölött a 8-as csoportból véletlen, az index a 70 elemű táblába */
+            int kk = k >= 0x30 ? (mc & 0x78) + (rand() & 7) : k;
+            g_cm_preset = k;
+            cam_set_preset(1000 + kk % 0x46, (mc & 0x80) ? who : -1, (mc & 0x80) ? 1 : 2);
+        } else if (k != g_cm_preset) {
             if ((mc & 0x40) && k >= 0x40) k = ((rand() & 7) + (mc & 0x38)) & 0x7f;
             g_cm_preset = mc & 0x7f;
             cam_set_preset(k, (mc & 0x80) || k >= 0x3c ? who : -1, (mc & 0x80) || k >= 0x3c ? 1 : 2);
@@ -1568,7 +1604,13 @@ static void camera_step(int snap)
 
     float auto_pitch = 95.0f - g_cam_D / 0.3f; if (auto_pitch < 0) auto_pitch = 0;
     float auto_dist = 0.9f * g_cam_D + 1.6f;
-    if (snap || g_cm_mode == 0) { g_cm_yaw = 90; g_cm_pitch = auto_pitch; g_cm_dist = auto_dist; g_cm_focus = -1; }
+    if (s_intro) {                          /* DOS: ereszkedés a kör eleji nézetből (minden tengely a saját sebességével) */
+        g_cm_yaw = ease(g_cm_yaw, 90, g_cm_rate, 45);
+        g_cm_pitch = ease(g_cm_pitch, auto_pitch, g_cm_rate, 15);
+        g_cm_dist = ease(g_cm_dist, auto_dist, g_cm_rate, 15);
+        g_cm_focus = -1;
+        if (fabsf(g_cm_yaw - 90) < 0.1f && fabsf(g_cm_pitch - auto_pitch) < 0.1f && fabsf(g_cm_dist - auto_dist) < 0.05f) { s_intro = 0; g_cm_mode = 0; }
+    } else if (snap || g_cm_mode == 0) { g_cm_yaw = 90; g_cm_pitch = auto_pitch; g_cm_dist = auto_dist; g_cm_focus = -1; }
     else if (g_cm_mode == 2) {
         float tp = g_cm_auto ? auto_pitch : g_cm_tp;
         g_cm_yaw = ease(g_cm_yaw, g_cm_ty, g_cm_rate, 45);
@@ -1604,14 +1646,6 @@ static void camera_step(int snap)
     if (snap || fabsf(cy - g_cam_y) > 0.01f) g_cam_y = cy;
 
     float zoom = g_dist / 3.6f;
-    if (g_dos && g_fight.start_delay > 0 && g_fight.round_age < g_fight.start_delay) {
-        /* DOS: a kör elején a kamera messziről indul, és fokozatosan áll be a helyére (a ROUND n ... FIGHT! alatt);
-         * a menet kezdetén nincs teleport-effekt, a harcosok eleve látszanak */
-        static float k = -1;
-        if (k < 0) { const char *e = getenv("FX_INTROZOOM"); k = e ? (float)atof(e) : 1.6f; }
-        float u = (float)g_fight.round_age / (float)g_fight.start_delay, r = 1.0f - u;
-        zoom *= 1.0f + k * r * r;
-    }
     float dist = cdist * zoom;
     float pitch = cpitch - (g_pitch - 0.28f) * 57.3f;      /* mouse: tilt */
     float pr = pitch / 57.29578f;
