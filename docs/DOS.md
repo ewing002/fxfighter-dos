@@ -76,7 +76,9 @@ A Turbo repó `turbo` néven távoli tárolóként van beállítva, a közös gi
      kezdődő része, az 1. elemtől: a DOS n. eleme = a Turbo n + 15.; a 0. elem 90 / 87,18 / 3), `0x99f5b` (a kör eleji nézetek, kész). A mozdulat-kamerák kész (`DOS_MOVECAM`, `cam_set_preset`):
      a két harcos 0x21. bájtja közül a nagyobb; 0x30-tól a 8-as csoportból véletlen; az index mod 70; 0x80: a harcosra fókuszál (minden tengely), különben csak a
      forgás és a szög változik; sebesség 30. Hátra van: a tükrözés pontos képlete (`0x2a3d0`, a 0x912xx állandók; a port a 180 − forgás tükrözést használja) és
-     a 6 alapnézet (`0x2a30d`) használata.
+     a 6 alapnézet (`0x2a30d`) használata. Megállapítás: a `0x2a30d(0)` a `0x99b5d` 0. sorát (90 fok, 95, 3) állítja célként, és ezt hívja a
+     mozdulat-kamera végén (`0x2d…`, a `DAT_00099b49` törlésénél). A portban ennek a helyén az automatikus képlet áll (`auto_pitch`, `auto_dist`). Ez
+     eltérés, de nincs kipróbálva, melyik nézet látszik a DOS-ban a mozdulat után; ezt élő összevetéssel kell eldönteni.
      A tükrözés (`0x2a3d0`): a forgást a 0x91270–0x912d4 állandók (180, 90, 270) szerint tükrözi, attól függően, hogy a harcos a jobb oldalon áll-e
      (`DAT_000a4928`) és a nézet iránya (`DAT_000b7f04`, előjel). Ez még nincs ellenőrizve; a port egyszerű 180 − forgása csak egy esetet fed le.
 2. **Menük** (lásd „Menük”): a DOS-os videókodekek (logók, bevezető, harcosválasztó előnézete), harcosválasztók, bolygóképernyő (3D),
