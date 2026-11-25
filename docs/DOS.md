@@ -323,6 +323,8 @@ Az 1 játékos módban a győzelmek száma `0x96879`, a legyőzöttek bitjei `0x
   (`g_view + 0x16` = 0x20, `+ 0x1a` = 0x88), a képarány 1,46 helyett 2,37 (`0x9a1bb`: 0x175c2 → 0x25eb8), a függőleges látószög
   marad, így oldalt több látszik és a harcosok kisebbek; a HUD 32 sorral lejjebb, a sáv tetejére kerül (`0x13f01`). Harc közben az F6 (0x40) váltja
   (a Turbóban az F6 a háttér volt).
+  Port-kapcsoló (`wide_fill`, harc közben F7, a launcherben is; alapból be): a fekete sávok helyén is kép van. A WIDE vízszintes
+  látószöge marad, a nézet a teljes ablakot kitölti (fölötte-alatta több látszik), a HUD a kép tetején marad. Kikapcsolva az eredeti sávos kép.
 - AUTOSAVE STATS (`0x93984`, kész: `stats_load` / `stats_save` a `dosfe.c`-ben): a statisztika (`0xb7fbc`) a DOS-os `fight\statinfo.dat`
   formátumában, a port beállítások-mappájában (`statinfo.dat`): 2 játékos × 9 harcos × 0x18 bájt (+0 győzelem, +2 vereség int16, utána öt
   menetszámláló int32, amit a port nem vezet, de a beolvasottat változatlanul visszaírja), minden bájt `~b + 7`. Indításkor tölt (`0x1c67c`;

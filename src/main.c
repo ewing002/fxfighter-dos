@@ -111,8 +111,8 @@ static int  g_bank0_front;                      /* sound bank 0 holds frontend.f
 
 /* ---- options (saved in the user's preferences folder) ---- */
 typedef struct { int fullscreen, vsync, music, sfx, rounds, round_secs, ringouts, rumble, difficulty, hc[2], speed, ring_guard, input_buffer, det[7], quick_cont, challenger,
-                 autosave, lod[2], wide; } Config;    /* DOS: a statisztika mentése, modell-részletesség (DETAIL), SCREEN WIDE */
-static Config g_cfg = { 0, 1, 6, 9, 3, 60, 1, 1, 4, { 3, 3 }, 1, 1, 4, { 1, 1, 1, 1, 2, 2, 1 }, 0, 1, 0, { 1, 1 }, 0 };   /* difficulty: CPU level 0..7 (0x4a587c); hc: handicap
+                 autosave, lod[2], wide, widefill; } Config;    /* DOS: a statisztika mentése, modell-részletesség (DETAIL), SCREEN WIDE */
+static Config g_cfg = { 0, 1, 6, 9, 3, 60, 1, 1, 4, { 3, 3 }, 1, 1, 4, { 1, 1, 1, 1, 2, 2, 1 }, 0, 1, 0, { 1, 1 }, 0, 1 };   /* difficulty: CPU level 0..7 (0x4a587c); hc: handicap
                                                                  * 0..7 (0x4a5878, shown 1..8; the original's default is 2) */
 /* game speed 1..3 (0x4a5899): PIT ticks per fight frame from 0x4a1cf0 (24850, 19880, 17890),
  * i.e. 48, 60 and 66.7 Hz */
@@ -765,7 +765,7 @@ static void draw_combo_dos(const Sprite *s, int i)
 static void draw_hud_dos(int w, int h)
 {
     ui_begin_dos(w, h);
-    if (g_cfg.wide) glTranslatef(0, 32, 0);         /* SCREEN WIDE: a HUD a sáv tetejéhez igazodik (0x13f01: g_view + 0x16 = 0x20) */
+    if (g_cfg.wide && !g_cfg.widefill) glTranslatef(0, 32, 0);   /* SCREEN WIDE (sávos módban): a HUD a sáv tetejéhez igazodik (0x13f01: g_view + 0x16 = 0x20) */
     const Sprite *pan = ui_dos("panel");
     ui_draw_sub(pan, 0, 0, 134, 24, 2, 3);                 /* a keret két fele */
     ui_draw_sub(pan, 134, 0, 134, 24, 184, 3);
@@ -1009,13 +1009,18 @@ static void render(int w, int h)
         float sc = (float)h / 480.0f; if (640.0f * sc > (float)w) sc = (float)w / 640.0f;
         float H = 480.0f * sc, oy = ((float)h - H) * 0.5f;
         vh = (int)(H * 136.0f / 200.0f + 0.5f);
-        glViewport(0, (int)((float)h - (oy + H * 168.0f / 200.0f) + 0.5f), w, vh);
+        if (!g_cfg.widefill) glViewport(0, (int)((float)h - (oy + H * 168.0f / 200.0f) + 0.5f), w, vh);
     }
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
     float aspect = (float)w / (float)(vh ? vh : 1), zn = 0.05f;
     float th = tanf(cam_fov_v(aspect) * 0.5f / 57.29578f);
-    glFrustum(-zn * th * aspect, zn * th * aspect, -zn * th, zn * th, zn, 160.0f);
+    if (vh != h && g_cfg.widefill) {                /* port-kapcsoló (F7, wide_fill): a WIDE vízszintes látószöge a teljes ablakon,
+                                                     * a fekete sávok helyén is kép van (fölötte-alatta több látszik) */
+        float hx = th * aspect, af = (float)w / (float)(h ? h : 1);
+        glFrustum(-zn * hx, zn * hx, -zn * hx / af, zn * hx / af, zn, 160.0f);
+    } else
+        glFrustum(-zn * th * aspect, zn * th * aspect, -zn * th, zn * th, zn, 160.0f);
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
     if (g_game) {
@@ -1404,6 +1409,7 @@ static void cfg_load(void)
         else if (!strcmp(k, "autosave_stats")) g_cfg.autosave = v != 0;
         else if (!strcmp(k, "model_detail1") || !strcmp(k, "model_detail2")) g_cfg.lod[k[12] - '1'] = v != 0;
         else if (!strcmp(k, "wide_screen")) g_cfg.wide = v != 0;
+        else if (!strcmp(k, "wide_fill")) g_cfg.widefill = v != 0;
         else if (!strcmp(k, "pause_key")) g_pause_key = v;
         else if (!strcmp(k, "ring_guard")) g_cfg.ring_guard = v != 0;
         else if (!strcmp(k, "quick_continue")) g_cfg.quick_cont = v != 0;
@@ -1433,7 +1439,7 @@ static void cfg_save(void)
     fprintf(f, "quick_continue=%d\n", g_cfg.quick_cont);
     fprintf(f, "challenger=%d\n", g_cfg.challenger);
     fprintf(f, "pause_key=%d\n", g_pause_key);
-    fprintf(f, "autosave_stats=%d\nmodel_detail1=%d\nmodel_detail2=%d\nwide_screen=%d\n", g_cfg.autosave, g_cfg.lod[0], g_cfg.lod[1], g_cfg.wide);
+    fprintf(f, "autosave_stats=%d\nmodel_detail1=%d\nmodel_detail2=%d\nwide_screen=%d\nwide_fill=%d\n", g_cfg.autosave, g_cfg.lod[0], g_cfg.lod[1], g_cfg.wide, g_cfg.widefill);
     for (int i = 0; i < 12; i++) fprintf(f, "key%d=%d\n", i + 1, g_keys[i]);
     fclose(f);
 }
@@ -2348,7 +2354,7 @@ static void dos_fe_config(DosFeCfg *c, int op)
         g_cfg.round_secs = 60; g_cfg.rounds = 5; g_cfg.difficulty = 4; g_cfg.speed = 1; g_cfg.autosave = 0;
         g_cfg.sfx = idx_to_vol(6); g_cfg.music = idx_to_vol(7);
         for (int i = 0; i < 4; i++) g_cfg.det[i] = 1;
-        g_cfg.det[4] = 1; g_cfg.det[5] = 2; g_cfg.lod[0] = g_cfg.lod[1] = 1; g_cfg.wide = 0;
+        g_cfg.det[4] = 1; g_cfg.det[5] = 2; g_cfg.lod[0] = g_cfg.lod[1] = 1; g_cfg.wide = 0; g_cfg.widefill = 1;
         { static const uint8_t DK[12] = { 0x2e, 0x2d, 0x1e, 0x2c, 0x2f, 0x10, 0x31, 0x32, 0x26, 0x33, 0x30, 0x19 };
           memcpy(g_keys, DK, sizeof DK); g_pause_key = 0x58; keys_apply(); }
         cfg_apply();
@@ -3399,6 +3405,7 @@ int main(int argc, char **argv)
                     g_cfg.fullscreen = !g_cfg.fullscreen; cfg_apply(); cfg_save();
                 }
                 else if (g_state == ST_FE3D) { }
+                else if (g_dos && k == SDLK_F7) { g_cfg.widefill ^= 1; cfg_save(); }   /* WIDE: sávok / teljes ablak (port-kapcsoló) */
                 else if (k == SDLK_ESCAPE) {             /* the fight ends: back to the menus (no menus: quit) */
                     if (g_dos_fe && g_dcont.on) dcont_finish(0);    /* a folytatás alatt: nincs folytatás */
                     else if (g_dos_fe) dos_fe_return(DOSFE_RES_ABORT);
