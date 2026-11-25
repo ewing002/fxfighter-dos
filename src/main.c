@@ -72,6 +72,7 @@ static int       g_nmats;
 /* DOS-os adatok (laza FIGHT\ fájlok, nincs material.mat): a palettabankok 0-tól indulnak (a Turbóban 10-től,
  * a Windows 10 rendszerszíne miatt), a csillanás színe ennek megfelelően 127 (Turbo: 137; nincs ellenőrizve) */
 static int       g_dos, g_bank0 = 10, g_hl_col = 137;
+static float     g_dos_ly = -1.0f;                 /* a DOS-os fény y-komponensének előjele (a forgatás iránya) */
 static Arena     g_arena;
 static Fighter   g_f[2];
 static Model     g_shadow;
@@ -108,12 +109,18 @@ static double g_ladder_time;                    /* 1P ladder: fight time so far 
 static int  g_bank0_front;                      /* sound bank 0 holds frontend.fxl (menus) */
 
 /* ---- options (saved in the user's preferences folder) ---- */
-typedef struct { int fullscreen, vsync, music, sfx, rounds, round_secs, ringouts, rumble, difficulty, hc[2], speed, ring_guard, input_buffer, det[7], quick_cont, challenger; } Config;
-static Config g_cfg = { 0, 1, 6, 9, 3, 60, 1, 1, 4, { 3, 3 }, 1, 1, 4, { 1, 1, 1, 1, 2, 2, 1 }, 0, 1 };   /* difficulty: CPU level 0..7 (0x4a587c); hc: handicap
+typedef struct { int fullscreen, vsync, music, sfx, rounds, round_secs, ringouts, rumble, difficulty, hc[2], speed, ring_guard, input_buffer, det[7], quick_cont, challenger,
+                 autosave, lod[2], wide; } Config;    /* DOS: a statisztika mentése, modell-részletesség (DETAIL), SCREEN WIDE */
+static Config g_cfg = { 0, 1, 6, 9, 3, 60, 1, 1, 4, { 3, 3 }, 1, 1, 4, { 1, 1, 1, 1, 2, 2, 1 }, 0, 1, 0, { 1, 1 }, 0 };   /* difficulty: CPU level 0..7 (0x4a587c); hc: handicap
                                                                  * 0..7 (0x4a5878, shown 1..8; the original's default is 2) */
 /* game speed 1..3 (0x4a5899): PIT ticks per fight frame from 0x4a1cf0 (24850, 19880, 17890),
  * i.e. 48, 60 and 66.7 Hz */
-static int speed_pit(int sp) { return sp >= 3 ? 17890 : sp == 2 ? 19880 : 24850; }
+static int speed_pit(int sp)
+{
+    static const int DOS_SPEED[4] = { 24800, 20800, 17500, 15500 };     /* DOS 0x95baf: a GAME SPEED 0..3 (*..****) */
+    if (g_dos) return DOS_SPEED[sp < 0 ? 0 : sp > 3 ? 3 : sp];
+    return sp >= 3 ? 17890 : sp == 2 ? 19880 : 24850;
+}
 static double tick_secs(void) { return (double)speed_pit(g_cfg.speed) / 1193182.0; }
 static SDL_Window *g_win;
 static int  g_fight_paused;
@@ -145,6 +152,7 @@ static void tour_result(int winner_side);
 /* fight keys as DirectInput scan codes, in the order of the original config block (0x4a588a,
  * read by FUN_00428036): per player forward and back as seen from the starting side, up, down,
  * punch, kick. The port's defaults (the original's are C X A Z V Q / N M L , B P). */
+static int g_pause_key = 0x58;                  /* DOS: a szünet gombja (0x93985, alapból F12) */
 static uint8_t g_keys[12] = { 0x20, 0x1e, 0x11, 0x1f, 0x21, 0x22,      /* D A W S F G */
                               0xcb, 0xcd, 0xc8, 0xd0, 0x25, 0x26 };    /* left right up down K L */
 static SDL_Scancode g_key_sc[2][6];             /* per player: screen left, right, up, down, punch, kick */
@@ -449,6 +457,10 @@ static Shade shade_of(const char *mn, int textured)
     if (!strstr(b, "ANK") || n < 1 || n > 8) return sh;
     const float *k = K[tex * 2 + gour];
     sh.ka = k[0]; sh.kd = k[1]; sh.ks = k[2];
+    if (g_dos) {                                      /* DOS 0x14eee: TX anyag ka .45 kd .35 ks 0 power 100; BANK: ka .05 kd .3 ks .99 power 20 */
+        if (tx) { sh.ka = .45f; sh.kd = .35f; sh.ks = 0; sh.pw = 100; }
+        else    { sh.ka = .05f; sh.kd = .30f; sh.ks = .99f; sh.pw = 20; }
+    }
     sh.smooth = gour && !fb;                          /* flags |= 5 only on TXBANK / BANK 1-8 */
     if (tx && textured) { sh.kind = gour && !fb ? SH_TEXLIT : SH_RAW; return sh; }
     sh.kind = SH_RAMP; sh.base = g_bank0 + 16 * (n - 1); sh.range = 15;
@@ -999,6 +1011,14 @@ static void render(int w, int h)
         const uint8_t *e = g_fe_ok && g_arena.id >= 0 && g_arena.id < 12 ? exe_ptr(&g_fe.exe, 0x4a4470u + 4u * (uint32_t)g_arena.id, 4) : NULL;
         if (e) { float v; memcpy(&v, e, 4); if (v != 0 && fabsf(v) < 100) att = v; }
         g_light_s = 1.0f / att;
+        if (g_dos) {    /* DOS 0x2d37f: irányfény, attenuation_c = 1; a mátrixa RotY(0x18e2 = 35 fok), utána RotX(0x11c6 = 25 fok) */
+            float lw[3] = { 0.57358f, g_dos_ly * 0.34622f, 0.74235f };   /* a fény felé mutató irány a világban (a mátrix 3. sora) */
+            if (getenv("FX_LIGHTDIR")) { float a1, a2, a3; if (sscanf(getenv("FX_LIGHTDIR"), "%f,%f,%f", &a1, &a2, &a3) == 3) { lw[0] = a1; lw[1] = a2; lw[2] = a3; } }
+            float ex = mv[0] * lw[0] + mv[4] * lw[1] + mv[8] * lw[2], ey = mv[1] * lw[0] + mv[5] * lw[1] + mv[9] * lw[2],
+                  ez = mv[2] * lw[0] + mv[6] * lw[1] + mv[10] * lw[2], ln = sqrtf(ex * ex + ey * ey + ez * ez);
+            if (ln > 0) { g_light_eye[0] = ex / ln; g_light_eye[1] = ey / ln; g_light_eye[2] = ez / ln; }
+            g_light_s = 1.0f;
+        }
     }
 
     g_cur_pal = g_arena.pal;
@@ -1276,6 +1296,7 @@ static void pad_button(int slot, int button)
     case SDL_CONTROLLER_BUTTON_B: if (g_state != ST_FIGHT) push_key(SDLK_BACKSPACE); break;
     case SDL_CONTROLLER_BUTTON_START:
         if (slot == 1 && challenger_ok()) { challenger_join(); break; }   /* a challenger joins the 1P game */
+        if (g_dcont.on) break;                      /* DOS folytatás: a Start ott a folytatás (dcont_tick), nem szünet */
         push_key(g_state == ST_FIGHT ? SDLK_p : ok); break;
     case SDL_CONTROLLER_BUTTON_BACK: push_key(SDLK_ESCAPE); break;
     default: break;
@@ -1313,7 +1334,7 @@ static void pref_file(char *out, size_t n, const char *name)
 {
     const char *d = getenv("FX_PREFDIR");
     if (d) { snprintf(out, n, "%s/%s", d, name); return; }
-    char *pp = SDL_GetPrefPath("FXFighter", "Turbo");
+    char *pp = SDL_GetPrefPath("FXFighter", g_dos ? "DOS" : "Turbo");   /* a DOS-os port külön mappába ment (más a sebesség skálája) */
     snprintf(out, n, "%s%s", pp ? pp : "", name);
     if (pp) SDL_free(pp);
 }
@@ -1331,12 +1352,16 @@ static void cfg_load(void)
         else if (!strcmp(k, "vsync")) g_cfg.vsync = v != 0;
         else if (!strcmp(k, "music")) g_cfg.music = v < 0 ? 0 : v > 10 ? 10 : v;
         else if (!strcmp(k, "sfx")) g_cfg.sfx = v < 0 ? 0 : v > 10 ? 10 : v;
-        else if (!strcmp(k, "rounds")) g_cfg.rounds = (v == 1 || v == 5) ? v : 3;
+        else if (!strcmp(k, "rounds")) g_cfg.rounds = (v == 1 || v == 5 || v == 7) ? v : 3;
         else if (!strcmp(k, "round_time")) g_cfg.round_secs = (v == 30 || v == 90 || v == 99 || v == -1) ? v : 60;
         else if (!strcmp(k, "ringouts")) g_cfg.ringouts = v != 0;
         else if (!strcmp(k, "rumble")) g_cfg.rumble = v != 0;
         else if (!strcmp(k, "difficulty")) g_cfg.difficulty = v < 0 ? 0 : v > 7 ? 7 : v;
-        else if (!strcmp(k, "speed")) g_cfg.speed = v < 1 ? 1 : v > 3 ? 3 : v;
+        else if (!strcmp(k, "speed")) g_cfg.speed = v < 0 ? 0 : v > 3 ? 3 : v;     /* Turbo: 1..3, DOS: 0..3 */
+        else if (!strcmp(k, "autosave_stats")) g_cfg.autosave = v != 0;
+        else if (!strcmp(k, "model_detail1") || !strcmp(k, "model_detail2")) g_cfg.lod[k[12] - '1'] = v != 0;
+        else if (!strcmp(k, "wide_screen")) g_cfg.wide = v != 0;
+        else if (!strcmp(k, "pause_key")) g_pause_key = v;
         else if (!strcmp(k, "ring_guard")) g_cfg.ring_guard = v != 0;
         else if (!strcmp(k, "quick_continue")) g_cfg.quick_cont = v != 0;
         else if (!strcmp(k, "challenger")) g_cfg.challenger = v != 0;
@@ -1364,6 +1389,8 @@ static void cfg_save(void)
     for (int i = 0; i < 7; i++) fprintf(f, "detail%d=%d\n", i + 1, g_cfg.det[i]);
     fprintf(f, "quick_continue=%d\n", g_cfg.quick_cont);
     fprintf(f, "challenger=%d\n", g_cfg.challenger);
+    fprintf(f, "pause_key=%d\n", g_pause_key);
+    fprintf(f, "autosave_stats=%d\nmodel_detail1=%d\nmodel_detail2=%d\nwide_screen=%d\n", g_cfg.autosave, g_cfg.lod[0], g_cfg.lod[1], g_cfg.wide);
     for (int i = 0; i < 12; i++) fprintf(f, "key%d=%d\n", i + 1, g_keys[i]);
     fclose(f);
 }
@@ -1606,7 +1633,7 @@ static void set_state(int s)
 {
     g_state = s; g_state_t = 0;
     if (getenv("FX_AUTOTEST")) { printf("state %d round %d wins %d:%d ladder %d\n", s, g_round, g_fight.p[0].wins, g_fight.p[1].wins, g_ladder_pos); fflush(stdout); }
-    if (s != ST_FIGHT) {
+    if (s != ST_FIGHT && s != ST_DOSFE) {             /* a DOS-os menük maguk választják a zenét (a Turbo 14-es sávja ott más) */
         if (!g_bank0_front) { sfx_bank_load(0, "frontend"); g_bank0_front = 1; }
         music_play(14);                                         /* attract / menu music */
     }
@@ -2179,6 +2206,57 @@ static void dos_fe_event(const SDL_Event *e)
             g_cfg.fullscreen = !g_cfg.fullscreen; cfg_apply(); cfg_save();
         }
     }
+}
+
+/* a beállítások képernyő (dosfe.c, 0x22dda) és a port beállításai közti átjárás */
+static int vol_to_idx(int v) { int i = (v * 7 + 5) / 10; return i < 0 ? 0 : i > 7 ? 7 : i; }   /* 0..10 -> 0..7 */
+static int idx_to_vol(int i) { return (i * 10 + 3) / 7; }
+
+static void dos_fe_config(DosFeCfg *c, int op)
+{
+    if (op == DOSFE_CFG_LOAD) { cfg_load(); cfg_apply(); }
+    if (op == DOSFE_CFG_DEFAULT) {                  /* 0x1fd7f: 60 mp, 5 menet (0x9396a = 2), 4-es szint, ** sebesség, statisztika-mentés ki,
+                                                     * hang 0x60 (6), CD 0xff (7), részletesség: mind be, padló textúrás, magas részletesség */
+        g_cfg.round_secs = 60; g_cfg.rounds = 5; g_cfg.difficulty = 4; g_cfg.speed = 1; g_cfg.autosave = 0;
+        g_cfg.sfx = idx_to_vol(6); g_cfg.music = idx_to_vol(7);
+        for (int i = 0; i < 4; i++) g_cfg.det[i] = 1;
+        g_cfg.det[4] = 1; g_cfg.det[5] = 2; g_cfg.lod[0] = g_cfg.lod[1] = 1; g_cfg.wide = 0;
+        { static const uint8_t DK[12] = { 0x2e, 0x2d, 0x1e, 0x2c, 0x2f, 0x10, 0x31, 0x32, 0x26, 0x33, 0x30, 0x19 };
+          memcpy(g_keys, DK, sizeof DK); g_pause_key = 0x58; keys_apply(); }
+        cfg_apply();
+    }
+    if (op == DOSFE_CFG_GET || op == DOSFE_CFG_LOAD || op == DOSFE_CFG_DEFAULT) {
+        memset(c, 0, sizeof *c);
+        c->time = g_cfg.round_secs == 30 ? 0 : g_cfg.round_secs < 0 ? 3 : g_cfg.round_secs >= 90 ? 2 : 1;
+        c->rounds = g_cfg.rounds >= 7 ? 2 : g_cfg.rounds == 5 ? 1 : 0;
+        c->level = g_cfg.difficulty;
+        c->speed = g_cfg.speed < 0 ? 0 : g_cfg.speed > 3 ? 3 : g_cfg.speed;
+        c->autosave = g_cfg.autosave;
+        c->sfx = vol_to_idx(g_cfg.sfx); c->cd = vol_to_idx(g_cfg.music);
+        for (int p = 0; p < 2; p++) { c->tex[p] = g_cfg.det[2 * p] != 0; c->shade[p] = g_cfg.det[2 * p + 1] != 0; c->lod[p] = g_cfg.lod[p]; }
+        c->floor = g_cfg.det[4]; c->floordet = g_cfg.det[5]; c->wide = g_cfg.wide;
+        for (int p = 0; p < 2; p++) for (int j = 0; j < 6; j++) c->key[p][j] = g_keys[6 * p + j];
+        c->pause = g_pause_key;
+        return;
+    }
+    if (op == DOSFE_CFG_VOLUME) {
+        music_set_volume((float)idx_to_vol(c->cd) / 10.0f);
+        sfx_set_volume((float)idx_to_vol(c->sfx) / 10.0f);
+        return;
+    }
+    static const int TIME[4] = { 30, 60, 90, -1 };   /* 0x97080 (0 = végtelen) */
+    g_cfg.round_secs = TIME[c->time & 3];
+    g_cfg.rounds = 2 * c->rounds + 3;
+    g_cfg.difficulty = c->level;
+    g_cfg.speed = c->speed;
+    g_cfg.autosave = c->autosave;
+    g_cfg.sfx = idx_to_vol(c->sfx); g_cfg.music = idx_to_vol(c->cd);
+    for (int p = 0; p < 2; p++) { g_cfg.det[2 * p] = c->tex[p]; g_cfg.det[2 * p + 1] = c->shade[p]; g_cfg.lod[p] = c->lod[p]; }
+    g_cfg.det[4] = c->floor; g_cfg.det[5] = c->floordet; g_cfg.wide = c->wide;
+    for (int p = 0; p < 2; p++) for (int j = 0; j < 6; j++) g_keys[6 * p + j] = c->key[p][j];
+    g_pause_key = c->pause;
+    cfg_apply();
+    if (op == DOSFE_CFG_SAVE) cfg_save();
 }
 
 /* a menü kért egy meccset */
@@ -2922,6 +3000,8 @@ int main(int argc, char **argv)
     if (md) g_nmats = material_load_all(md, sz, g_mats, MAX_MATS);
     else {                                      /* DOS: az anyagok a FIGHT.EXE-be fordítva (tools/gen_dos_mats.py) */
         g_dos = 1; g_bank0 = 0; g_hl_col = 127;
+        { static const uint8_t DK[12] = { 0x2e, 0x2d, 0x1e, 0x2c, 0x2f, 0x10, 0x31, 0x32, 0x26, 0x33, 0x30, 0x19 };   /* 0x9398a */
+          memcpy(g_keys, DK, sizeof DK); }
         for (int i = 0; i < (int)(sizeof DOS_MATERIALS / sizeof *DOS_MATERIALS) && g_nmats < MAX_MATS; i++) {
             Material *m = &g_mats[g_nmats++];
             memset(m, 0, sizeof *m);
@@ -2978,7 +3058,7 @@ int main(int argc, char **argv)
         cfg_apply();
         for (int i = 0; i < SDL_NumJoysticks(); i++) pad_added(i);
         if (g_dos && !g_debug_fight) {          /* DOS: a saját menük (dosfe.c) */
-            DosFeHost host = { &g_pac, win, g_pac_dir, dos_menu_input, di_scan, dos_fe_event };
+            DosFeHost host = { &g_pac, win, g_pac_dir, dos_menu_input, di_scan, dos_fe_event, dos_fe_config };
             dosfe_init(&host);
             g_dos_fe = 1;
         }
@@ -3091,7 +3171,7 @@ int main(int argc, char **argv)
                     else if (g_dos_fe) dos_fe_return(DOSFE_RES_ABORT);
                     else if (g_fe_ok) fe_enter(); else running = 0;
                 }
-                else if (k == SDLK_p || k == SDLK_PAUSE) g_fight_paused = !g_fight_paused;
+                else if (k == SDLK_p || k == SDLK_PAUSE || (g_dos && g_pause_key && di_scan(e.key.keysym.scancode) == g_pause_key)) g_fight_paused = !g_fight_paused;
                 else if (k == SDLK_x) sfx_toggle();
                 else if (!g_debug_fight && k >= SDLK_F1 && k <= SDLK_F6) {   /* 0x4414c7: detail keys in a fight */
                     static const int SLOT[6] = { 0, 2, 1, 3, 4, 6 };       /* F1/F2 texture, F3/F4 shading P1/P2 */
@@ -3171,6 +3251,7 @@ int main(int argc, char **argv)
             while (acc >= tick_secs() && g_state == ST_FIGHT) {
                 read_input();
                 fight_tick(&g_fight);
+                if (g_dos_fe && g_fight.winner < 0) dosfe_total_pit += g_fight.tick_pit ? g_fight.tick_pit : 24850;   /* a rekord ideje */
                 pad_rumble_hits();
                 for (int s = 0; s < g_fight.nsnd; s++) sfx_play(g_fight.snd[s].bank, g_fight.snd[s].index);
                 g_fight.nsnd = 0;

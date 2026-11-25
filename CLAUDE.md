@@ -19,7 +19,9 @@ nagy része a Turbóból öröklött: a benne lévő `0x4xxxxx` címek a Turbo `
   Kész a DOS-os videólejátszás is (8 bites BRPP: PAL8/RLEF/RLED/AVCF/ALCD; logók, bevezető, bolygórobbanások, záróvideók) és a két harcosválasztó.
   Kész a folytatás (a harctéren, `dcont_*` a `main.c`-ben) és a két játékos statisztika (`stats_screen`).
   Kész a bolygóképernyő (3D, szoftveres raszterezés, `planet_screen`) és a meccs előtti VS-képernyő (`vs_screen`).
-- **Hiányzik:** beállítások, rekordtábla és névbeírás, harcos-ismertető, torna;
+  Kész a beállítások képernyő (`config_screen`: BOUT OPTIONS, DETAIL LEVELS, KEYBOARD; a JOYSTICK az analóg kalibrálás, SDL-kontrollerrel értelmetlen; a DOS-os build a `FXFighter/DOS` mappába ment).
+  Kész a rekordtábla (`hiscore_screen`) és a névbeírás (2D-s helyettesítő, az eredeti 3D-s betűkerék helyett).
+- **Hiányzik:** harcos-ismertető, torna;
   a DOS EXE-ből kinyert táblák (most a Turbóé fut).
 - **Visszafejtés:** Ghidra fej nélkül (`D:\ai\workdir\Fx Fighter\tools\ghidra_dos.bat`, szkriptek: `tools/ghidra/`), dekompilált kód:
   `D:\ai\workdir\Fx Fighter\decomp\fight_dos_decomp.c`; fordítás: `D:\ai\workdir\Fx Fighter\tools\build.sh [copy]`. Részletek: `docs/DOS.md`, „Menük”.

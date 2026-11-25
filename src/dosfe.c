@@ -61,6 +61,10 @@ static void pump(void)
             int sc = H.scan(e.key.keysym.scancode) & 0xff;
             if (e.type == SDL_KEYDOWN) { if (!e.key.repeat) g_keys[sc] |= 0x11; }
             else g_keys[sc] &= (uint8_t)~1;
+        } else if ((e.type == SDL_CONTROLLERBUTTONDOWN || e.type == SDL_CONTROLLERBUTTONUP) &&
+                   (e.cbutton.button == SDL_CONTROLLER_BUTTON_B || e.cbutton.button == SDL_CONTROLLER_BUTTON_BACK)) {
+            /* kontroller: a B és a Back az Esc (1-es scan kód) */
+            if (e.type == SDL_CONTROLLERBUTTONDOWN) g_keys[1] |= 0x11; else g_keys[1] &= (uint8_t)~1;
         }
         if (H.event) H.event(&e);
     }
@@ -528,6 +532,7 @@ static int g_credits[2] = { 4, 4 };         /* 0x9a1de: ennyiszer folytathat a j
 /* ------------------------------------------------------------------ */
 /*  Teljes képernyős videó (0x1bdec)                                    */
 /* ------------------------------------------------------------------ */
+static int cfg_blink(void) { return (fe_time() >> 14 & 0x1f) < 0xf; }     /* a kijelölt pont villog */
 static int g_vid_sfx;                       /* 0x9707b: a következő videó elején szóljon az 1-es bank 1-es hangja */
 
 /* loop: a végén elölről; skippable: gombnyomásra megszakad, de csak min_secs másodperc után.
@@ -1092,7 +1097,7 @@ static int title_menu(void)
             }
         }
         flip();
-        if (now - g_idle > 10000000) break;
+        if ((int32_t)(now - g_idle) > 10000000) break;   /* előjelesen: a g_idle a képkocka közben frissülhet (now után), az eredeti durva órájával ez nem fordult elő */
         if (key_hit(1)) {                   /* Esc: a QUIT pontra ugrik */
             g_sel = 4;
             title_colours();
@@ -1100,6 +1105,7 @@ static int title_menu(void)
         }
         frame_step(now);
     }
+    if (getenv("FX_AUTOTEST")) { printf("dosfe: title idle -> demo (%u ms)\n", (unsigned)(fe_time() - g_idle) / 1193u); fflush(stdout); }
     g_state = 0xe;                          /* 8,4 mp tétlenség: bemutató */
     title_exit();
     return 0;
@@ -1279,6 +1285,199 @@ static void stats_screen(void)              /* 0x1c79b */
         now = fe_time();
     }
     cls(); flip();
+}
+
+/* ------------------------------------------------------------------ */
+/*  Rekordok (0x1cf93): front/hiscore.cmp; hívásonként váltakozva a     */
+/*  „TOP TEN BEST COMBOS” (0x1ce64) és a legjobb idők görgetett listája  */
+/*  (0x30d17, 20 sor), 8 mp vagy gombnyomásig. A névbeírás (0x311d8) a   */
+/*  port saját 2D-s változata: az eredetiben a betűk 3D-s kerekén       */
+/*  (fonts/letters.dat) forgatva választ.                               */
+/* ------------------------------------------------------------------ */
+typedef struct { char name[12]; int32_t time; char chr[12]; } HiRec;     /* 0x1c bájt (0x9a292) */
+static HiRec g_hi[20];
+static int g_hi_ok;
+static uint16_t g_combo[10] = { 2307, 1026, 514, 770, 1282, 1793, 1025, 2049, 1537, 257 };   /* 0x9a16c: harcos << 8 | találat */
+int64_t dosfe_total_pit;                    /* a ladder meccseinek összideje PIT-órajelben (a main.c gyűjti; 0xb8434 + 0xb8438) */
+
+static void hi_path(char *out, size_t n)
+{
+    const char *d = getenv("FX_PREFDIR");
+    if (d) { snprintf(out, n, "%s/hiscores.dat", d); return; }
+    char *pp = SDL_GetPrefPath("FXFighter", "DOS");
+    snprintf(out, n, "%shiscores.dat", pp ? pp : "");
+    if (pp) SDL_free(pp);
+}
+
+static void hi_load(void)
+{
+    if (g_hi_ok) return;
+    static const char *const N[20] = { "STE","SIM","DAV","SCT","NIN","ADR","PLS","OLF","JEZ","PSE","AIN","CAN","AOW","DGY","NIK","CLV","KEN","NIN","TNY","JER" };
+    static const char *const C[20] = { "VENAM","CYBEN","JAKE","KIKO","VENAM","ASHRAF","MAGNON","CYBEN","SHEBA","MAGNON",
+                                       "CYBEN","SHEBA","SIREN","KIKO","VENAM","ASHRAF","MAGNON","VENAM","SIREN","ASHRAF" };
+    for (int i = 0; i < 20; i++) {          /* az EXE kezdőértékei (0x9a292) */
+        memset(&g_hi[i], 0, sizeof g_hi[i]);
+        snprintf(g_hi[i].name, sizeof g_hi[i].name, "%s", N[i]);
+        g_hi[i].time = 0x7fffffff;
+        snprintf(g_hi[i].chr, sizeof g_hi[i].chr, "%s", C[i]);
+    }
+    char p[1100]; hi_path(p, sizeof p);
+    FILE *f = fopen(p, "rb");
+    if (f) { HiRec t[20]; if (fread(t, sizeof t[0], 20, f) == 20) memcpy(g_hi, t, sizeof g_hi); fclose(f); }
+    g_hi_ok = 1;
+}
+
+static void hi_save(void)                   /* 0x31cd3 */
+{
+    char p[1100]; hi_path(p, sizeof p);
+    FILE *f = fopen(p, "wb");
+    if (f) { fwrite(g_hi, sizeof g_hi[0], 20, f); fclose(f); }
+}
+
+/* 0x30fbd: szöveg a g_font betűivel, függőlegesen a 0x27..0xb6 sorok közé vágva */
+static void text_clip(int x, int y, const char *s)
+{
+    if (!g_font) return;
+    for (; *s; s++) {
+        unsigned c = (uint8_t)*s;
+        if (c < 0x20 || c > 0x60) continue;
+        int w = FONT_W[c - 0x20];
+        const uint8_t *src = g_font + FONT_OFS[c - 0x20];
+        for (int r = 0; r < 14; r++) {
+            int yy = y + r;
+            if (yy < 0x27 || yy >= 0xb6 || yy >= SCR_H) continue;
+            for (int i = 0; i < w; i++) {
+                uint8_t v = src[r * 320 + i];
+                if (v && x + i >= 0 && x + i < SCR_W) g_screen[yy * 320 + x + i] = v;
+            }
+        }
+        x += w;
+    }
+}
+
+static void hi_row(int y, int i, const char *namebuf)     /* 0x30e79: y a sor teteje a 0x28 előtt */
+{
+    char b[32];
+    snprintf(b, sizeof b, "%2d", i + 1);
+    text_clip(4, y + 0x28, b);
+    text_clip(0x2c, y + 0x28, namebuf ? namebuf : g_hi[i].name);
+    int mins = (int)((int64_t)g_hi[i].time / 72000000);
+    if (mins) { snprintf(b, sizeof b, "%2d", mins); text_clip(0x6c, y + 0x28, b); }
+    snprintf(b, sizeof b, "%2.2d", (int)((int64_t)g_hi[i].time / 1200000) - mins * 60);
+    text_clip(0x90, y + 0x28, b);
+    text_clip(0xd0, y + 0x28, g_hi[i].chr);
+}
+
+/* 0: végigment, -1: gombnyomás */
+static int hiscore_screen(void)
+{
+    static int which;                       /* 0x9707c */
+    char b[40];
+    which ^= 1;
+    hi_load(); names_load();
+    music_play(0);
+    load_into(g_work, 0x1f720, "fight/front/hiscore.cmp");
+    pal_from(g_work, 0x100); pal_apply();
+    g_font = g_work + 0xfd20;
+    uint32_t t0 = fe_time(), now = t0;
+    int ret = 0, ph = 0, scroll = 0, timer = 0, a4c2 = 0;
+    g_step = 1;
+    (void)any_key();
+    while (!ret && !g_quit) {
+        memcpy(g_screen, g_work + 800, 0x3e30 * 4);
+        if (which == 0) {                   /* 0x30d17 */
+            int done = 0;
+            if (a4c2 == 0) { if (timer > 0xbe) { a4c2 = 2; scroll = 1; } timer += 2; }
+            else { a4c2 += 2; scroll = a4c2 >> 1; }
+            if (scroll > 0xb2) scroll = 0xb2;
+            if (scroll == 0xb2 && (timer += g_step, timer > 400)) done = 1;
+            if (!done) {
+                text_draw(0x26, 0xc, "NAME", 0); text_draw(0x70, 0xc, "TIME", 0); text_draw(0xbe, 0xc, "CHARACTER", 0);
+                for (int l = scroll; l < scroll + 0xa0; l += 0x10) {
+                    int row = l >> 4;
+                    if (row < 20) hi_row(((l | 0xf) ^ 0xf) - scroll, row, NULL);
+                }
+            } else ret = 1;
+        } else {                            /* 0x1ce64 */
+            text_draw(0x20, 6, "TOP TEN BEST COMBOS", 0);
+            for (int i = 0; i < 10; i++) {
+                int ch = (g_combo[i] & 0xf00) >> 8, hits = g_combo[i] & 0xff;
+                snprintf(b, sizeof b, "%2d", i + 1);
+                text_draw(0x10, i * 16 + 0x20, b, 0);
+                text_draw(0x3a, i * 16 + 0x20, g_names[ch], 0);
+                snprintf(b, sizeof b, hits == 1 ? "%3d HIT" : "%3d HITS", hits);
+                text_draw(0xc0, i * 16 + 0x20, b, 0);
+            }
+        }
+        if ((int32_t)(now - t0) >= 0x919998) ret = 1;
+        if (any_key() || raw_input(0) || raw_input(1)) ret = -1;
+        flip();
+        frame_step(now);
+        now = fe_time();
+        (void)ph;
+    }
+    cls(); flip();
+    return ret < 0 ? -1 : 0;
+}
+
+/* ---- névbeírás: a betűkerék elemei (a 0x31841 szerint): A..Z, ! - * szóköz, törlés, vége ---- */
+static const char *const HI_ITEM[32] = { "A","B","C","D","E","F","G","H","I","J","K","L","M","N","O","P","Q","R","S","T","U","V","W","X","Y","Z",
+                                         "!","-","*","SP","<","END" };
+
+/* a játékos ideje (PIT) bekerül-e a listába; ha igen, a névbeírás után ment. Visszatérés: -1 = Esc */
+static int hi_name_entry(int fighter, int64_t total)
+{
+    hi_load(); names_load();
+    int t = total > 0x7ffffffe ? 0x7ffffffe : (int)total;
+    int rank = 0;
+    while (rank < 20 && g_hi[rank].time < t) rank++;
+    if (rank >= 20) return 0;
+    for (int i = 19; i > rank; i--) g_hi[i] = g_hi[i - 1];
+    memset(&g_hi[rank], 0, sizeof g_hi[rank]);
+    g_hi[rank].time = t;
+    snprintf(g_hi[rank].chr, sizeof g_hi[rank].chr, "%s", g_names[fighter]);
+    char nm[4] = { 0, 0, 0, 0 };
+    load_into(g_work, 0x1f720, "fight/front/hiscore.cmp");
+    pal_from(g_work, 0x100); pal_apply();
+    g_font = g_work + 0xfd20;
+    int sel = 0, len = 0, ret = 0, hold = 0;
+    g_deb[0] = g_deb[1] = 0; ed_prime(); (void)any_key();
+    while (!g_quit) {
+        if (key_hit(1)) { ret = -1; break; }
+        uint8_t k = menu_key();
+        if (!hold) {
+            if (k == 0xcb) { sel = (sel + 31) & 31; sfx_play(1, 1); }
+            else if (k == 0xcd) { sel = (sel + 1) & 31; sfx_play(1, 1); }
+            else if (k == 0x39) {
+                sfx_play(1, 1);
+                if (sel == 31) len = 3;             /* END */
+                else if (sel == 30) { if (len > 0) nm[--len] = 0; }
+                else { nm[len++] = sel < 26 ? (char)('A' + sel) : sel == 26 ? '!' : sel == 27 ? '-' : sel == 28 ? '*' : ' '; nm[len] = 0; }
+            }
+        }
+        memcpy(g_screen, g_work + 800, 0x3e30 * 4);
+        text_draw(0x50, 8, "ENTER NAME", 0);
+        char shown[8]; snprintf(shown, sizeof shown, "%-3s", nm);
+        if (len < 3 && cfg_blink()) shown[len] = '_';
+        snprintf(g_hi[rank].name, sizeof g_hi[rank].name, "%s", len >= 3 ? nm : shown);
+        hi_row(0, rank, NULL);
+        for (int d = -4; d <= 4; d++) {             /* a kerék: a kijelölt elem középen, villog */
+            const char *s = HI_ITEM[(sel + d + 32) & 31];
+            int x = 0xa0 - (text_width(s) >> 1) + d * 28;
+            if (d == 0 && !cfg_blink()) continue;
+            text_draw(x, 0x70, s, d == 0 ? 1 : 0);
+        }
+        flip();
+        if (len >= 3) {                             /* kész: a sor még egy kicsit látszik */
+            if (!hold) hold = 1;
+            static int n; if (++n > 100) { n = 0; break; }
+        }
+        frame_step(fe_time());
+    }
+    cls(); flip();
+    if (ret == 0) { hi_save(); return 0; }
+    g_hi_ok = 0; hi_load();                          /* Esc: nem kerül be */
+    return -1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1595,6 +1794,323 @@ static int planet_screen(int def)
 /* ------------------------------------------------------------------ */
 /*  A felső szintű állapotgép (0x1d915)                                 */
 /* ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
+/*  Beállítások (0x22dda): front/configmn.cmp főmenü öt ponttal; a     */
+/*  BOUT OPTIONS (0x20569) és a DETAIL LEVELS (0x20b34) a configsc.cmp  */
+/*  lapon, alul a LOAD / SAVE / DEFAULT / EXIT gombokkal                */
+/* ------------------------------------------------------------------ */
+/* a beállítások betűkészlete (0x96880): 10 pixel magas jelek a kép 0xfde0. bájtjától (a 200. sor 192. oszlopa), 320 széles lap */
+static const int16_t CFONT_OFS[65] = {
+    9720,0,0,6480,0,0,12860,6473,12839,12850,9600,9610,6429,6510,6436,6451,9620,9630,9640,9650,9660,9670,9680,9690,9700,9710,
+    6463,12890,0,12880,0,0,0,0,10,20,30,40,50,60,70,80,90,100,110,3200,3210,3220,3230,3240,3250,3260,3270,3280,3290,3300,3310,
+    6400,6410,6489,6420,6501,0,0,12871 };
+static const uint8_t CFONT_W[65] = {
+    8,10,10,8,10,10,10,7,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,
+    10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,8 };
+
+static void ctext(int x, int y, const char *s, int colour)    /* 0x1f42a a 0x96880 betűkészlettel */
+{
+    const uint8_t *sheet = g_work + 0xfde0;
+    for (; *s; s++) {
+        unsigned c = (uint8_t)*s;
+        if (c < 0x20 || c > 0x60) continue;
+        int w = CFONT_W[c - 0x20];
+        const uint8_t *src = sheet + CFONT_OFS[c - 0x20];
+        for (int r = 0; r < 10; r++) {
+            int yy = y + r;
+            if (yy < 0 || yy >= SCR_H) continue;
+            for (int i = 0; i < w; i++) {
+                int xx = x + i;
+                uint8_t v = src[r * 320 + i];
+                if (v && xx >= 0 && xx < SCR_W) g_screen[yy * 320 + xx] = (uint8_t)(v + 8 * colour);
+            }
+        }
+        x += w;
+    }
+}
+
+
+
+/* szövegrekord (0x1a bájt az EXE-ben): szöveg, x, y, szín */
+typedef struct { const char *t; int16_t x, y; uint8_t col; } CRec;
+
+/* a gombok (0x97118, 0x1c bájtos rekordok): a forrás a képfájl 200. sorától, normál / kijelölt / lenyomott, x, y, w, h */
+static const struct { int n, s, p, x, y, w, h; } CBTN[4] = {
+    { 47, 7727, 15407, 48, 168, 48, 24 }, { 0, 7680, 15360, 104, 168, 48, 24 },
+    { 96, 7776, 15456, 168, 168, 48, 24 }, { 145, 7825, 15505, 224, 168, 47, 24 } };
+static int g_cbtn_t;                        /* 0xa4828: a lenyomott gomb még ennyi képkockáig látszik */
+
+static void cfg_buttons(int sel)            /* 0x1f637 */
+{
+    const uint8_t *sheet = g_work + 800 + 64000;
+    for (int i = 0; i < 4; i++) {
+        int o = i != sel ? CBTN[i].n : g_cbtn_t ? CBTN[i].p : CBTN[i].s;
+        blit0(g_screen + CBTN[i].y * 320 + CBTN[i].x, sheet + o, CBTN[i].w, 320, CBTN[i].h);
+    }
+    if (g_cbtn_t) g_cbtn_t--;
+}
+
+/* egy beállítás-lap (0x20569 / 0x20b34): n pont, utána a gombsor (az n. pont) */
+typedef struct {
+    int n;                                  /* értékes pontok száma */
+    const int *cnt;                         /* pontonként a lehetséges értékek száma */
+    const CRec *lab; int nlab;              /* feliratok (az utolsó a cím) */
+    const CRec *val;                        /* az értékek szövegei pontonként egymás után; a helyük a pont első rekordjáé */
+    int cx, cy, cw, ch;                     /* a törlendő értékterület */
+} CPage;
+
+static void cfg_to_v(const DosFeCfg *c, int page, int *v)
+{
+    if (page == 0) { v[0] = c->time; v[1] = c->rounds; v[2] = c->level; v[3] = c->speed; v[4] = c->autosave; v[5] = c->sfx; v[6] = c->cd; }
+    else { v[0] = c->lod[0]; v[1] = c->shade[0]; v[2] = c->tex[0]; v[3] = c->lod[1]; v[4] = c->shade[1]; v[5] = c->tex[1];
+           v[6] = c->floor; v[7] = c->floordet; v[8] = c->wide; }
+}
+static void v_to_cfg(const int *v, int page, DosFeCfg *c)
+{
+    if (page == 0) { c->time = v[0]; c->rounds = v[1]; c->level = v[2]; c->speed = v[3]; c->autosave = v[4]; c->sfx = v[5]; c->cd = v[6]; }
+    else { c->lod[0] = v[0]; c->shade[0] = v[1]; c->tex[0] = v[2]; c->lod[1] = v[3]; c->shade[1] = v[4]; c->tex[1] = v[5];
+           c->floor = v[6]; c->floordet = v[7]; c->wide = v[8]; }
+}
+
+static void cfg_apply_speed(const DosFeCfg *c)
+{
+    static const int SPEED[4] = { 24800, 20800, 17500, 15500 };     /* 0x95baf */
+    g_unit = SPEED[c->speed & 3];
+}
+
+/* Visszatérés: 0 = EXIT (alkalmazva), -1 = Esc (elvetve) */
+static int cfg_page(int page, const CPage *pg)
+{
+    DosFeCfg c;
+    int v[12] = { 0 }, sel = 0, btn = 0, ret = 1, run = 1;
+    H.config(&c, DOSFE_CFG_GET);
+    cfg_to_v(&c, page, v);
+    load_into(g_work, 0x1f720, "fight/front/configsc.cmp");
+    memcpy(g_screen, g_work + 800, SCR_N);
+    g_cbtn_t = 0;
+    (void)any_key();
+    while (run || g_cbtn_t) {
+        if (g_quit) { ret = -1; break; }
+        if (!g_cbtn_t && run) {
+            if (key_hit(1)) {               /* Esc: a változtatások elvetése (0x1fb37 visszaolvas) */
+                H.config(&c, DOSFE_CFG_GET); H.config(&c, DOSFE_CFG_VOLUME);
+                sfx_play(1, 1); ret = -1; break;
+            }
+            uint8_t k = menu_key();
+            if (k == 0x39 && sel == pg->n) {
+                g_cbtn_t = 0x1e; sfx_play(1, 1);
+                v_to_cfg(v, page, &c);
+                switch (btn) {
+                case 0: H.config(&c, DOSFE_CFG_LOAD); cfg_to_v(&c, page, v); break;    /* LOAD (config.def; hiba esetén alapértékek) */
+                case 1: H.config(&c, DOSFE_CFG_SAVE); break;                           /* SAVE */
+                case 2: H.config(&c, DOSFE_CFG_DEFAULT); cfg_to_v(&c, page, v); break; /* DEFAULT */
+                case 3: H.config(&c, DOSFE_CFG_SET); run = 0; ret = 0; break;          /* EXIT */
+                }
+                cfg_apply_speed(&c);
+            } else if (k == 0xc8 && sel > 0) { sel--; sfx_play(1, 1); }
+            else if (k == 0xd0 && sel < pg->n) { sel++; sfx_play(1, 1); }
+            else if (k == 0xcb || k == 0xcd) {
+                int *pv = sel == pg->n ? &btn : &v[sel], max = sel == pg->n ? 4 : pg->cnt[sel];
+                if (k == 0xcb && *pv > 0) { (*pv)--; sfx_play(1, 1); }
+                if (k == 0xcd && *pv < max - 1) { (*pv)++; sfx_play(1, 1); }
+                if (page == 0 && (sel == 5 || sel == 6)) {      /* a hangerő azonnal hallható */
+                    DosFeCfg t = c; v_to_cfg(v, page, &t); H.config(&t, DOSFE_CFG_VOLUME);
+                }
+            }
+        }
+        /* rajzolás (0x1f7ab / 0x206b8) */
+        clear_rect(g_screen + pg->cy * 320 + pg->cx, pg->cw, pg->ch);
+        for (int i = 0; i < pg->nlab; i++) ctext(pg->lab[i].x, pg->lab[i].y, pg->lab[i].t, pg->lab[i].col);
+        int bl = cfg_blink();
+        for (int i = 0, first = 0; i < pg->n; first += pg->cnt[i], i++) {
+            const CRec *r = &pg->val[first];
+            ctext(r->x, r->y, pg->val[first + v[i]].t, sel == i && bl ? 1 : 0);
+        }
+        cfg_buttons(sel == pg->n ? btn : -1);
+        flip();
+    }
+    cls(); flip();
+    return ret;
+}
+
+/* ------------------------------------------------------------------ */
+/*  KEYBOARD (0x21184): a gombok átállítása; a billentyűk nevei a       */
+/*  front/keytable.cmp-ből (10 bájt egy kódra)                          */
+/* ------------------------------------------------------------------ */
+static int ctext_width(const char *s)
+{
+    int w = 0;
+    for (; *s; s++) { unsigned c = (uint8_t)*s; if (c >= 0x20 && c <= 0x60) w += CFONT_W[c - 0x20]; }
+    return w;
+}
+
+static void keyboard_page(void)
+{
+    static const CRec LAB[10] = {            /* 0x979aa */
+        { "ATTACK", 130, 0, 2 }, { "RETREAT", 125, 0, 2 }, { "JUMP", 139, 0, 2 }, { "DUCK", 139, 0, 2 }, { "PUNCH", 133, 0, 2 },
+        { "KICK", 139, 0, 2 }, { "PAUSE", 114, 0, 2 }, { "PLAYER 1", 36, 0, 2 }, { "PLAYER 2", 205, 0, 2 }, { "KEYBOARD CONTROL", 83, 0, 3 } };
+    DosFeCfg c;
+    int row = 0, col = 0, saved_col = 0, mode = 0, btn = 0, ret = 1, run = 1;
+    int key[2][7], pause;
+    H.config(&c, DOSFE_CFG_GET);
+    for (int p = 0; p < 2; p++) { for (int j = 0; j < 6; j++) key[p][j] = c.key[p][j]; key[p][6] = 0; }
+    pause = c.pause;
+    uint8_t *names = load_cmp("fight/front/keytable.cmp");
+    load_into(g_work, 0x1f720, "fight/front/configsc.cmp");
+    memcpy(g_screen, g_work + 800, SCR_N);
+    g_cbtn_t = 0;
+    (void)any_key();
+    while (run || g_cbtn_t) {
+        if (g_quit) { ret = -1; break; }
+        if (mode == 0 && !g_cbtn_t && run) {
+            if (key_hit(1)) { H.config(&c, DOSFE_CFG_GET); sfx_play(1, 1); ret = -1; break; }
+            uint8_t k = menu_key();
+            if (k == 0x39) {
+                if (row == 7) {
+                    g_cbtn_t = 0x1e; sfx_play(1, 1);
+                    for (int p = 0; p < 2; p++) for (int j = 0; j < 6; j++) c.key[p][j] = (uint8_t)key[p][j];
+                    c.pause = pause;
+                    switch (btn) {
+                    case 0: H.config(&c, DOSFE_CFG_LOAD); break;
+                    case 1: H.config(&c, DOSFE_CFG_SAVE); break;
+                    case 2: H.config(&c, DOSFE_CFG_DEFAULT); break;
+                    case 3: H.config(&c, DOSFE_CFG_SET); run = 0; ret = 0; break;
+                    }
+                    if (btn == 0 || btn == 2) {
+                        for (int p = 0; p < 2; p++) for (int j = 0; j < 6; j++) key[p][j] = c.key[p][j];
+                        pause = c.pause;
+                    }
+                } else {
+                    saved_col = col;
+                    if (row == 6) col = 0;
+                    sfx_play(1, 1);
+                    mode = 1;                /* előbb minden gombot el kell engedni */
+                }
+            } else if (k == 0xc8 && row > 0) { row--; sfx_play(1, 1); }
+            else if (k == 0xd0 && row < 7) { row++; sfx_play(1, 1); }
+            else if (k == 0xcb) {
+                if (row == 7) { if (btn > 0) { btn--; sfx_play(1, 1); } } else col = 0;
+            } else if (k == 0xcd) {
+                if (row == 7) { if (btn < 3) { btn++; sfx_play(1, 1); } } else col = 1;
+            }
+        } else if (mode == 1) {
+            int down = 0;
+            for (int i = 0; i < 0xff; i++) if (g_keys[i] & 1) down++;
+            if (!down) mode = 2;
+        } else if (mode == 2) {
+            int code = 0;
+            for (int i = 0; i < 0xff; i++) if (g_keys[i] & 1) code = i;
+            if (code == 1 || (code > 0x3a && code < 0x43)) code = 0;     /* Esc és F1..F8 nem használható */
+            if (code && code != 0xaa) {
+                mode = 3;
+                if (row == 6) pause = code; else key[col][row] = code;
+                for (int j = 0; j < 7; j++) {        /* ugyanaz a gomb máshol törlődik (a 6. a szünet) */
+                    int *a = j == 6 ? &pause : &key[0][j], *b = &key[1][j];
+                    if ((row != j || col == 1) && *a == code && !(j == 6 && row == 6)) *a = 0;
+                    if (j < 6 && (row != j || col == 0) && *b == code) *b = 0;
+                }
+            }
+        } else if (mode == 3) {
+            int down = 0;
+            for (int i = 0; i < 0xff; i++) if (g_keys[i] & 1) down++;
+            if (!down) { mode = 0; col = saved_col; (void)any_key(); ed_prime(); g_deb[0] = g_deb[1] = 0; }
+        }
+        /* rajzolás (0x20c6e) */
+        clear_rect(g_screen + 0x320f, 0x122, 0x70);
+        for (int i = 0; i < 10; i++) {
+            static const int Y[10] = { 42, 55, 68, 81, 94, 107, 123, 28, 28, 4 };
+            ctext(LAB[i].x, Y[i], LAB[i].t, LAB[i].col);
+        }
+        int bl = cfg_blink();
+        for (int i = 0; i < 6; i++) {
+            const char *n0 = names ? (const char *)names + key[0][i] * 10 : "", *n1 = names ? (const char *)names + key[1][i] * 10 : "";
+            int y = i * 13 + 0x2a;
+            ctext(0x72 - ctext_width(n0), y, n0, row == i && col == 0 && bl && mode != 2 ? 1 : 0);
+            ctext(0xcd, y, n1, row == i && col == 1 && bl && mode != 2 ? 1 : 0);
+        }
+        { const char *n = names ? (const char *)names + pause * 10 : "";
+          ctext(0xaf, 0x7b, n, row == 6 && bl && mode != 2 ? 1 : 0); }
+        cfg_buttons(row == 7 ? btn : -1);
+        if (mode) ctext(0x51, 0x8e, "PRESS CHOSEN KEY", 2);
+        flip();
+    }
+    free(names);
+    cls(); flip();
+    (void)ret;
+}
+
+static void bout_options(void)              /* 0x20569 */
+{
+    static const int CNT[7] = { 4, 3, 8, 4, 2, 8, 8 };       /* 0x9709c */
+    static const CRec LAB[8] = {             /* 0x97582 */
+        { "TIME", 123, 35, 2 }, { "ROUNDS", 103, 48, 2 }, { "LEVEL", 113, 61, 2 }, { "GAME SPEED", 65, 82, 2 },
+        { "AUTOSAVE STATS", 25, 102, 2 }, { "SOUND VOLUME", 45, 124, 2 }, { "CD VOLUME", 75, 137, 2 }, { "CONFIGURATION", 95, 4, 3 } };
+    static const CRec VAL[37] = {            /* 0x971c0 */
+        { "30", 179, 35, 0 }, { "60", 0, 0, 0 }, { "90", 0, 0, 0 }, { "00", 0, 0, 0 },
+        { "3", 189, 48, 0 }, { "5", 0, 0, 0 }, { "7", 0, 0, 0 },
+        { "0", 189, 61, 0 }, { "1", 0, 0, 0 }, { "2", 0, 0, 0 }, { "3", 0, 0, 0 }, { "4", 0, 0, 0 }, { "5", 0, 0, 0 }, { "6", 0, 0, 0 }, { "7", 0, 0, 0 },
+        { "*", 189, 83, 0 }, { "**", 0, 0, 0 }, { "***", 0, 0, 0 }, { "****", 0, 0, 0 },
+        { "OFF", 189, 102, 0 }, { "ON", 0, 0, 0 },
+        { "*-------", 189, 125, 0 }, { "-*------", 0, 0, 0 }, { "--*-----", 0, 0, 0 }, { "---*----", 0, 0, 0 },
+        { "----*---", 0, 0, 0 }, { "-----*--", 0, 0, 0 }, { "------*-", 0, 0, 0 }, { "-------*", 0, 0, 0 },
+        { "*-------", 189, 138, 0 }, { "-*------", 0, 0, 0 }, { "--*-----", 0, 0, 0 }, { "---*----", 0, 0, 0 },
+        { "----*---", 0, 0, 0 }, { "-----*--", 0, 0, 0 }, { "------*-", 0, 0, 0 }, { "-------*", 0, 0, 0 } };
+    static const CPage PG = { 7, CNT, LAB, 8, VAL, 164, 32, 0x80, 0x80 };     /* törlés: 0x28a4 */
+    cfg_page(0, &PG);
+}
+
+static void detail_levels(void)             /* 0x20b34 */
+{
+    static const int CNT[9] = { 2, 2, 2, 2, 2, 2, 3, 3, 2 };   /* 0x970bc */
+    static const CRec LAB[12] = {            /* 0x9786a */
+        { "PLAYER 1", 20, 26, 2 }, { "PLAYER 2", 20, 66, 2 }, { "DETAIL", 111, 26, 2 }, { "DETAIL", 111, 66, 2 },
+        { "SHADING", 101, 37, 2 }, { "SHADING", 101, 77, 2 }, { "TEXTURES", 91, 48, 2 }, { "TEXTURES", 91, 88, 2 },
+        { "FLOOR", 121, 108, 2 }, { "FLOOR DETAIL", 53, 119, 2 }, { "SCREEN", 111, 140, 2 }, { "DETAIL LEVELS", 96, 4, 3 } };
+    static const CRec VAL[20] = {            /* 0x97662 */
+        { "LOW", 189, 26, 0 }, { "HIGH", 0, 0, 0 }, { "OFF", 189, 37, 0 }, { "ON", 0, 0, 0 }, { "OFF", 189, 48, 0 }, { "ON", 0, 0, 0 },
+        { "LOW", 189, 66, 0 }, { "HIGH", 0, 0, 0 }, { "OFF", 189, 77, 0 }, { "ON", 0, 0, 0 }, { "OFF", 189, 88, 0 }, { "ON", 0, 0, 0 },
+        { "FLAT", 189, 108, 0 }, { "TEXTURED", 0, 0, 0 }, { "PERSPECTIVE", 0, 0, 0 },
+        { "LOW", 189, 119, 0 }, { "MEDIUM", 0, 0, 0 }, { "HIGH", 0, 0, 0 }, { "FULL", 189, 140, 0 }, { "WIDE", 0, 0, 0 } };
+    static const CPage PG = { 9, CNT, LAB, 12, VAL, 184, 20, 0x74, 0x8c };    /* törlés: 0x19b8 */
+    cfg_page(1, &PG);
+}
+
+static void config_screen(void)             /* 0x22dda */
+{
+    static const char *ITEM[5] = { "BOUT OPTIONS", "  KEYBOARD", "  JOYSTICK", "DETAIL LEVELS", "  MAIN MENU" };   /* 0x97c77 */
+    int sel = 0;                            /* 0x97c75 */
+    load_into(g_work, 0x1f720, "fight/front/configmn.cmp");
+    memcpy(g_screen, g_work + 800, SCR_N);
+    pal_from(g_work, 0x100); pal_apply();
+    (void)any_key();
+    for (;;) {
+        if (g_quit) break;
+        if (key_hit(1)) { sfx_play(1, 1); break; }
+        uint8_t k = menu_key();
+        int act = 0;
+        if (k == 0x39) { sfx_play(1, 1); act = 1; }
+        else if (k == 0xc8) { sfx_play(1, 1); if (--sel < 0) sel = 4; }
+        else if (k == 0xd0) { sfx_play(1, 1); if (++sel > 4) sel = 0; }
+        if (act) {
+            if (sel == 4) break;
+            if (sel == 0) bout_options();
+            else if (sel == 3) detail_levels();
+            else if (sel == 1) keyboard_page();
+            /* TODO: JOYSTICK (0x222e0) */
+            if (g_quit) break;
+            load_into(g_work, 0x1f720, "fight/front/configmn.cmp");
+            memcpy(g_screen, g_work + 800, SCR_N);
+            pal_from(g_work, 0x100); pal_apply();
+            (void)any_key();
+        }
+        int bl = cfg_blink();               /* 0x22bfe */
+        ctext(0x5f, 4, "CONFIGURATION", 3);
+        for (int i = 0; i < 5; i++) ctext(0x5f, i * 13 + 0x32, ITEM[i], sel == i && bl ? 1 : 0);
+        flip();
+    }
+    cls(); flip();
+}
+
 void dosfe_init(const DosFeHost *host)
 {
     H = *host;
@@ -1605,6 +2121,7 @@ void dosfe_init(const DosFeHost *host)
         g_test_limit = getenv("FX_DOSFE_FRAMES") ? atoi(getenv("FX_DOSFE_FRAMES")) : 300;
     }
     if (getenv("FX_DOSFE_STATE")) g_state = (int)strtol(getenv("FX_DOSFE_STATE"), NULL, 0);
+    if (H.config) { DosFeCfg c; H.config(&c, DOSFE_CFG_GET); cfg_apply_speed(&c); }   /* a menük léptetése a játéksebességgel */
 }
 
 static void ladder_init(void)               /* 0x1d53e */
@@ -1702,6 +2219,7 @@ int dosfe_run(int result, DosFeFight *out)
             }
             g_phase = 0;
             g_state = 0xd;
+            if (result != DOSFE_RES_ABORT && hiscore_screen() != 0) result = DOSFE_RES_ABORT;   /* rekordok; gombnyomás: nincs videó */
             if (result != DOSFE_RES_ABORT) {    /* a bemutató végigment: a soron következő videó */
                 static const char *const V[10] = {
                     "intro1", "intro2", "intro3", "intro4", "intro5", "intro6", "intro7", "intro8", "credits", "argonaut" };
@@ -1713,12 +2231,14 @@ int dosfe_run(int result, DosFeFight *out)
             }
             result = DOSFE_RES_NONE;
             break;
-        case 0xf:                           /* beállítások. TODO: 0x22dda */
+        case 0xf:                           /* beállítások (0x22dda) */
+            config_screen();
             g_state = 0xd;
             break;
         case 0x14:                          /* egy játékos. TODO: bolygóképernyő (az ellenfél választása), rekordok */
             if (g_phase == 0) {
                 g_credits[0] = g_credits[1] = 4;
+                dosfe_total_pit = 0;
                 music_play(3);
                 if (select_1p() || g_quit) { g_state = 0xd; break; }
                 g_humans = 1;
@@ -1785,13 +2305,23 @@ int dosfe_run(int result, DosFeFight *out)
             out->cont = 3;
             g_phase = 1;
             return DOSFE_FIGHT;
-        case 0x20:                          /* befejezés: CD 31. TODO: rekord-névbeírás (0x311d8) */
+        case 0x20:                          /* befejezés: CD 31, rekord-névbeírás (0x311d8) */
             music_play(0x1f);
+            hi_name_entry(g_fighter[0], dosfe_total_pit);
             music_stop();
             g_lad_wins = 0; g_lad_pos = 0;
             g_state = 0xd;
             cls(); flip();
             play_video("fight/video/credits.brp", 0, 1, 0x3c);
+            break;
+        case 0x22:                          /* teszt: a rekordtábla (FX_DOSFE_STATE=0x22, FX_DOSFE_HI=1: a másik tábla) */
+            hiscore_screen();
+            if (getenv("FX_DOSFE_HI")) hiscore_screen();
+            g_state = 0xd;
+            break;
+        case 0x23:                          /* teszt: névbeírás a FX_DOSFE_TIME (mp) idővel */
+            hi_name_entry(3, (int64_t)(getenv("FX_DOSFE_TIME") ? atoi(getenv("FX_DOSFE_TIME")) : 100) * 1193182);
+            g_state = 0xd;
             break;
         case 0x16:                          /* torna. TODO: 0x19ceb és társai */
         default:

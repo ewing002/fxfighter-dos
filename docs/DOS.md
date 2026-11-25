@@ -30,6 +30,7 @@ A Turbo repó `turbo` néven távoli tárolóként van beállítva, a közös gi
 | Zene | 31 sáv, Ogg Vorbis (44,1 kHz sztereó); harcban `3·aréna + 1` | 13 sáv, MP3; harcban `aréna + 2` | `music/trackNN.ogg` (libvorbisfile), `tools/copy_dos_music.py` |
 | Harcosok | 9 (`fm1`–`fm9`) + low-poly `fl%d.dat` (4 MB-os mód); a 8-asnak nincs textúrája | 11 + Jerzan | a textúra opcionális |
 | Arénák | 10 (0–9), padló: `floor_h/m/l%d` | 12 | |
+| Megvilágítás | egy irányfény, `attenuation_c` = 1, a mátrixa RotY(35°) · RotX(25°) (`0x2d37f`); harcosanyagok (`0x14eee`): TX ka .45 / kd .35 / ks 0 / power 100 (árnyalótábla, 64 sor), BANK ka .05 / kd .3 / ks .99 / power 20 | felülről jövő irányfény, arénánkénti erősség (`0x4a4470`), más ka/kd/ks | `shade_of`, a fény a `render`-ben (`g_dos`); a fény y-komponensének előjele (a forgatás iránya) képről választva (`g_dos_ly`), `FX_LIGHTDIR=x,y,z` felülírja |
 | Egyéb | `weapons/weapon01-04.dat`, `fonts/`, `front/colmap.tab`, `front/planets.tab` | | nincs feldolgozva |
 
 ## A DOS-os FIGHT.EXE visszafejtése
@@ -54,8 +55,9 @@ A Turbo repó `turbo` néven távoli tárolóként van beállítva, a közös gi
 ## Teendők (javasolt sorrend)
 1. **Táblák és konstansok** a DOS EXE-ből: reakciók, ütésvonalak, kamera, AI, létra, ugrás, játékfrekvencia (a Turbo 48 Hz-e itt is áll-e).
 2. **Menük** (lásd „Menük”): a DOS-os videókodekek (logók, bevezető, harcosválasztó előnézete), harcosválasztók, bolygóképernyő (3D),
-   beállítások, folytatás, rekordtábla, torna.
-3. **Színezés**: a BRender 1.1 indexvilágítás a DOS-os anyagértékekkel (`ka`/`kd`/`ks` eltér), a csillanás színe (most 127, tipp).
+   torna.
+3. **Színezés**: kész a DOS-os anyagértékekkel és fényiránnyal (lásd az összevető táblát); a csillanás színe (most 127) tipp,
+   a fény y-előjele képről választva.
 4. Videók (BRPP 1), low-poly mód, fegyverek (`weapons/`) – megnézni, használja-e az eredeti.
 
 ## HUD (fsupport.c, kész)
@@ -119,7 +121,7 @@ A képernyők blokkoló ciklusok, mint az eredetiben; a meccs idejére a vezérl
 | 0xb, 0x21 | bevezető: `welcome` hangbank, `kw_1.brp`, 1 mp, `cuts.brp` (CD 2-es sáv) | | **kész** |
 | 0xd | főmenü, CD 2-es sáv | `0x17fd4` | **kész** |
 | 0xe | bemutató: P1 körbejár 1–8, P2 véletlen, aréna = P1 (1/16: 0), 7-es nehézség; előtte harcos-ismertető (`0x1c194`, `playinfo.cmp` + `f%d.brp`), utána rekordtábla (`0x1cf93`) és `intro1–8.brp` / `credits.brp` | `0x2d5ae(1,1)` | a harc és az utána jövő videó kész; az ismertető és a rekordtábla hiányzik |
-| 0xf | beállítások | `0x22dda` | hiányzik |
+| 0xf | beállítások | `0x22dda` | kész a BOUT OPTIONS, a DETAIL LEVELS és a KEYBOARD; a JOYSTICK nincs (lásd lent) |
 | 0x14 | 1 játékos: CD 3; harcosválasztó (`0x241ef`, `select1p.cmp` + `f%d.brp`), ellenfelek sorrendje `0x1d53e` = 7, 6, 2, 5, 3, 8, 4, 1, 9; meccs előtt bolygóképernyő (`0x236d8` / `0x16f11`, 3D); aréna = az ellenfélé; győzelem után `px%d.brp`, 8 győzelem után `win.brp` + `pxan.brp` → 0x20; vereség: folytatás (`0x2c680`), `lose.brp` | | kész: választó, bolygóképernyő (az ellenfél választása), meccs előtti VS-képernyő, sorrend, meccsek, folytatás (4 kredit), a bolygórobbanás- és a záróvideók |
 | 0x15 | két játékos: CD 3; választó `0x24b22` (`select2p.cmp`); meccs után folytatás, statisztika (`0x1c79b`) | | kész: választó (hendikeppel), VS-képernyő, meccs, folytatás, statisztika, utána újra a választó vagy a főmenü |
 | 0x16 | torna: nevezés `0x19ceb` (`register.cmp`), ágrajz `0x1aaec` (`tree.cmp`), rangsor `0x1b4fb` (`tourrank.cmp`) | | hiányzik |
@@ -218,6 +220,59 @@ Az 1 játékos módban a győzelmek száma `0x96879`, a legyőzöttek bitjei `0x
   (`0x95e7e`, 9 × 256 bájt; a port a „Inferno  :” szöveg alapján keresi meg) a terminálban (29 oszlop, `fonts/grnfont.cmp`, 0xa5 háttér, (67,152)).
 - A port a jelenetet szoftveresen rajzolja a 8 bites képpufferbe (z-puffer, csúcsonkénti fény); a BRender pontos raszterezése és
   textúrázása (affin, árnyalótábla `front/planets.tab`) helyett közelítés. `FX_NOPLANETS=1` kihagyja a képernyőt.
+
+### Beállítások (`0x22dda`; kész: `config_screen` a `dosfe.c`-ben)
+- Főmenü: `front/configmn.cmp` (paletta is), CONFIGURATION (95,4), az öt pont x = 95-nél, y = 50 + 13·i (`0x22bfe`): BOUT OPTIONS,
+  KEYBOARD, JOYSTICK, DETAIL LEVELS, MAIN MENU. Fel/le körbeforog, Space/ütés választ, Esc vagy a MAIN MENU vissza.
+  A kijelölt pont villog: `(idő >> 14 & 31) < 15` alatt 1-es színnel.
+- Betűkészlet (`0x96880`): 10 pixel magas jelek a betöltött kép `0xfde0`. bájtjától (a 200. sor 192. oszlopa, 320 széles lap),
+  a jelek helye és szélessége a leíróban; a szín a nem 0 pixelhez adott 8·szín (`ctext`).
+- BOUT OPTIONS (`0x20569`, kép: `front/configsc.cmp`, a palettát nem cseréli): TIME 30/60/90/00 (végtelen), ROUNDS 3/5/7
+  (`0x9396a` = 1..3, a győzelemhez `+1` kell), LEVEL 0–7, GAME SPEED * – **** (`0x95baf`: 24800, 20800, 17500, 15500 PIT-órajel
+  képkockánként, ez a menük léptetése is), AUTOSAVE STATS, SOUND VOLUME és CD VOLUME 8 fokozatban (`0x97652`: 0x00–0x70,
+  `0x9765a`: 0x00–0xff; váltáskor azonnal hallható). Feliratok `0x97582`, értékek `0x971c0` (0x1a bájtos rekordok: szöveg, x, y, szín),
+  az értékek darabszáma `0x9709c`.
+- DETAIL LEVELS (`0x20b34`): játékosonként DETAIL LOW/HIGH (`fl%d` / `fm%d` modell), SHADING, TEXTURES; FLOOR FLAT/TEXTURED/PERSPECTIVE,
+  FLOOR DETAIL LOW/MEDIUM/HIGH, SCREEN FULL/WIDE (feliratok `0x9786a`, értékek `0x97662`, darabszám `0x970bc`).
+- Mindkét lap alján négy gomb (`0x97118`, a képfájl 200. sora alatti lapról normál / kijelölt / lenyomott kép): LOAD (`config.def`
+  visszatöltése), SAVE (alkalmaz és ment), RESET (alapértékek, `0x1fd7f`), OK (alkalmaz és vissza). A lenyomott gomb 30 képkockáig
+  látszik, közben nincs bemenet. Esc: a változtatások elvetése (`0x1fb37`).
+- Alapértékek (`0x1fd7f`): 60 mp, 5 menet, 4-es szint, ** sebesség, statisztika-mentés ki, hang 0x60, CD 0xff, minden részlet be,
+  padló textúrás, magas padló-részletesség, teljes képernyő.
+- A port a beállításokat a saját `options.cfg`-jébe menti (a DOS-os build a `FXFighter/DOS` mappába, a Turbo a `FXFighter/Turbo`-ba);
+  a hangerők a port 0–10-es skálájára képeződnek. A DOS-os sebesség-skála 0..3 (`speed_pit`).
+- KEYBOARD (`0x21184`, rajzolás `0x20c6e`, kép: `front/configsc.cmp`): PLAYER 1 / PLAYER 2 oszlop (jobb illetve bal szélre igazítva,
+  x = 0x72 − szélesség és 0xcd), sorok: ATTACK, RETREAT, JUMP, DUCK, PUNCH, KICK (y = 42 + 13·i), PAUSE (0xaf,123), alul a négy gomb.
+  A gombnevek a `front/keytable.cmp`-ből jönnek (10 bájt egy PC scan kódra). Fel/le sor, bal/jobb oszlop (a gombsoron gomb), ütés: átállítás:
+  előbb minden gombot el kell engedni, aztán a következő lenyomott gomb lesz az új (Esc és F1–F8 nem jó; ugyanaz a gomb máshol törlődik),
+  közben „PRESS CHOSEN KEY”. Az eredeti alapértékei (`0x9398a`, a DOS-os build ezekkel indul): P1 C X A Z V Q, P2 N M L , B P (ATTACK…KICK),
+  szünet F12 (`0x58`). A sorrend megegyezik a port `g_keys` tömbjével (ATTACK = előre, RETREAT = hátra).
+- JOYSTICK (`0x222e0`, `front/configjs.cmp`): az eredeti analóg botkalibrálás (DOS joystick-port); a port SDL-kontrollert használ,
+  ennek nincs megfelelője, ezért a menüpont nem csinál semmit. A kontroller kiosztása rögzített (lásd „Vezérlés”).
+- A portból hiányzik: a DETAIL LOW (a low-poly `fl%d.dat` betöltése) és a SCREEN WIDE hatása (az érték megmarad, nem hat),
+  az AUTOSAVE STATS (a `statinfo.dat` mentése).
+
+### Rekordok (`0x1cf93`, névbeírás `0x311d8`; kész: `hiscore_screen`, `hi_name_entry`)
+- A bemutató harc után (a soron következő videó előtt), CD 0 (nincs zene), `front/hiscore.cmp` (paletta, betűk a `0xfd20`-tól), 8 mp (`0x919998` órajel)
+  vagy gombnyomásig (az megszakítja a videót is). Hívásonként váltakozik (`0x9707c`, először a combo-lista):
+  - „TOP TEN BEST COMBOS” (`0x1ce64`): `0x9a16c` 10 szó (harcos << 8 | találatszám), sorok y = 16·i + 32, a név x = 0x3a, a szám x = 0xc0.
+    A portban a kezdőértékek fixek (a találatszámlálót a harcmotor nem vezeti).
+  - Legjobb idők (`0x30d17`, sorok `0x30e79`): 20 sor; 96 képkockányi (a számláló 2-esével, `0xbe`-ig) várakozás után a lista függőlegesen görög
+    (`0xb2` pixelig, a sorok 16 magasak), a végén 400 lépés pihenő. A szöveget a 0x27..0xb6 sorokra vágja (`0x30fbd`). Oszlopok: sorszám x = 4,
+    név x = 0x2c, az idő percei x = 0x6c (ha nem 0), másodpercei x = 0x90, a harcos neve x = 0xd0; fejléc NAME / TIME / CHARACTER y = 12.
+    Az idő PIT-órajelben: perc = idő / 72 000 000, másodperc = idő / 1 200 000 − 60 · perc.
+- Adat: `fight/hiscores.dat`, 20 × 0x1c bájt (név[12], idő int32, harcos[12]); az EXE kezdőértékei (0x9a292): STE, SIM, DAV… 0x7fffffff idővel.
+  A port a `FXFighter/DOS` mappába ment (`hiscores.dat`, `FX_PREFDIR` felülírja).
+- Név: az egy játékos mód befejezésekor (állapot `0x20`, CD 31) a ladder összideje (`0xb8434 + 0xb8438`; a portban a `main.c` a ladder meccseinek
+  tickjeit gyűjti, `dosfe_total_pit`) bekerül, ha jobb a 20. helyezettnél. Az eredetiben a 3 betűt egy 3D-s betűkerék (`fonts/letters.dat`, 32 elem:
+  A–Z, `!`, `-`, `*`, szóköz, törlés, vége) forgatásával választja; a port ezt 2D-ben helyettesíti (a kerék elemei vízszintes sorban, a kijelölt villog;
+  bal/jobb léptet, ütés választ; a harmadik betű után kész; Esc: nem kerül be).
+- Teszt: `FX_DOSFE_STATE=0x22` (rekordképernyő; `FX_DOSFE_HI=1`: kétszer, így a második a lista), `0x23` (névbeírás, `FX_DOSFE_TIME` másodperc).
+
+### Vezérlés
+- Billentyűzet: a harc gombjai; Space / Enter = az 1. játékos ütése, Esc = vissza.
+- Kontroller (az 1. a P1, a 2. a P2): d-pad vagy bal kar; A / X / Start = ütés (választás), Y = rúgás; B / Back = Esc (`pump` a `dosfe.c`-ben).
+  Harcban Start = szünet, Back = kilépés a menübe; a folytatás-képernyőn a Start a folytatás (nem szünet), a Back: nincs folytatás.
 
 ### Teszt
 `FX_DOSFE_SHOT=<ppm> FX_DOSFE_FRAMES=<n>`: virtuális idővel (70 képkocka/mp) fut, az n. lapozásnál 320×200-as képet ment és kilép.

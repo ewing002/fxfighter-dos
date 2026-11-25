@@ -9,6 +9,31 @@
 #include <SDL.h>
 #include "assets.h"
 
+/* a beállítások képernyő (0x22dda) értékei, az eredeti menüpontjainak indexei szerint */
+typedef struct {
+    int time;               /* 0..3: 30, 60, 90 mp, végtelen (0x97080) */
+    int rounds;             /* 0..2: 3, 5, 7 menet (0x9396a = 1..3: ennyi győzelem kell + 1) */
+    int level;              /* 0..7 */
+    int speed;              /* 0..3 (0x95baf: 24800, 20800, 17500, 15500) */
+    int autosave;           /* a statisztika mentése */
+    int sfx, cd;            /* hangerő 0..7 (0x97652 / 0x9765a) */
+    int lod[2];             /* DETAIL: 0 = LOW (fl%d.dat), 1 = HIGH */
+    int shade[2], tex[2];   /* SHADING, TEXTURES (ki/be) */
+    int floor;              /* 0..2: FLAT, TEXTURED, PERSPECTIVE */
+    int floordet;           /* 0..2: LOW, MEDIUM, HIGH */
+    int wide;               /* SCREEN: 0 = FULL, 1 = WIDE */
+    uint8_t key[2][6];      /* KEYBOARD: játékosonként ATTACK, RETREAT, JUMP, DUCK, PUNCH, KICK (PC scan kód, 0 = nincs) */
+    int pause;              /* a szünet gombja */
+} DosFeCfg;
+
+/* a config() műveletei */
+enum { DOSFE_CFG_GET,        /* a mostani beállítások -> *c */
+       DOSFE_CFG_SET,        /* *c -> a beállítások (mentés nélkül) */
+       DOSFE_CFG_SAVE,       /* *c -> a beállítások, és mentés (az eredetiben config.def) */
+       DOSFE_CFG_LOAD,       /* a mentett beállítások visszatöltése -> *c */
+       DOSFE_CFG_DEFAULT,    /* az alapértékek (0x1fd7f) -> a beállítások és *c */
+       DOSFE_CFG_VOLUME };   /* csak a két hangerő alkalmazása (előhallgatás a menüben) */
+
 typedef struct {
     const Pac  *pac;
     SDL_Window *win;
@@ -16,6 +41,7 @@ typedef struct {
     unsigned  (*input)(int player);         /* a játékos pillanatnyi bemenete, IN_* bitek (menükben: P1 bal = IN_BACK) */
     int       (*scan)(SDL_Scancode sc);     /* SDL billentyű -> PC (set 1) scan kód, a kiterjesztettek +0x80 */
     void      (*event)(const SDL_Event *e); /* a modul által nem kezelt események (kontroller, teljes képernyő) */
+    void      (*config)(DosFeCfg *c, int op);   /* a beállítások olvasása / írása (DOSFE_CFG_*) */
 } DosFeHost;
 
 /* egy meccs, amit a menü kér */
@@ -33,6 +59,9 @@ enum { DOSFE_QUIT = -1, DOSFE_FIGHT = 1 };
  * vissza: 2 = a P1 vesztett, 3 = a P2 vesztett; itt a győztes szerint van.) */
 enum { DOSFE_RES_NONE = 0, DOSFE_RES_P1 = 2, DOSFE_RES_P2 = 3, DOSFE_RES_ABORT = -2,
        DOSFE_RES_CONT = 0x100 };       /* hozzáadva: a vesztes a folytatást választotta */
+
+extern int64_t dosfe_total_pit;       /* a ladder meccseinek összideje (PIT-órajel), a main.c gyűjti */
+
 
 void dosfe_init(const DosFeHost *host);
 /* A menük futnak, amíg meccs nem kell (DOSFE_FIGHT, *out kitöltve) vagy a játékos ki nem lép (DOSFE_QUIT). */
