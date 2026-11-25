@@ -727,12 +727,24 @@ static int select_1p(void)
     g_deb[0] = g_deb[1] = 0; ed_prime();
     uint32_t t0 = fe_time(), deadline = t0 + 0x234332d;            /* 31 másodperc */
     s->hc_t = S[1].hc_t = t0;
+    S[0].next = S[1].next = t0;     /* a videó órája: a 0 kezdőérték a körbeforduló PIT-időnél fél óránként megállította a videót */
     pal_from(g_work, 0x100); pal_apply();
     for (;;) {
         if (done || g_quit) break;
         uint32_t now = fe_time();
         sel_strip(strip, 0xa2, s->cur);
         s->pend |= fe_edge(2, merged_input(), 0);   /* egy játékos módban bármelyik eszköz vezérel: a nyilak (P2) is */
+        if (getenv("FX_SELTRACE")) {                /* teszt: 4 mp-enként jobbra lép, kiírja az ajtó és a videó állapotát */
+            static int fr, lastdoor = -1, lastpend = -1, steps; static uint32_t tnext;
+            ++fr;
+            if (!tnext) tnext = now + 3 * PIT_SEC;
+            if ((int32_t)(now - tnext) > 0 && steps < 5) { s->pend |= 1; steps++; tnext = now + 3 * PIT_SEC; }
+            if (steps >= 5 && (int32_t)(now - tnext) > 0) { ret = 1; break; }
+            if (s->door != lastdoor || s->pending != lastpend) {
+                printf("sel fr %d door %d pending %d cur %d target %d moving %d vid %s\n", fr, s->door, s->pending, s->cur, s->target, s->moving, s->vid.file ? "van" : "nincs");
+                fflush(stdout); lastdoor = s->door; lastpend = s->pending;
+            }
+        }
         if (key_hit(1)) { cls(); flip(); ret = 1; break; }
         if (!s->ok) {
             if (s->cur == s->target) {
@@ -805,6 +817,7 @@ static int select_2p(void)
     g_deb[0] = g_deb[1] = 0; ed_prime();
     uint32_t t0 = fe_time(), deadline = t0 + 0x234332d;
     S[0].hc_t = S[1].hc_t = t0;
+    S[0].next = S[1].next = t0;     /* a videó órája (lásd az egy játékos választót) */
     pal_from(g_work, 0x100); pal_apply();
     for (;;) {
         if (done || g_quit) break;

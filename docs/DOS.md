@@ -119,7 +119,7 @@ A nem használt képekhez (DRAW, SUDDEATH, CONTINUE) a megfelelő játékmenet-�
   (`resolve_hit`, DOS ág). Amikor az áldozat már nem reagál, a kombó lezárul: a kijelzett érték (`0xb8194`) a számláló, a megjelenített
   szám = a találatok száma (+1), a kijelzés hossza 100 tick (`0xb8174`).
 - A csúszás (`0xa4372`, fázis `0xa43c4`): 0..50 fölfelé, megáll, majd visszacsúszik 14-ig, aztán kicsúszik; a kirajzolt sor 15 + min(csúszás, 18),
-  20 fölött a panel alá van vágva. A port 1 csúszási egységet tesz egy tickenként (a DOS-os lépés `0x982f6`, ezt nem ellenőriztük).
+  20 fölött a panel alá van vágva. A port 1 csúszási egységet tesz egy tickenként: a DOS-os lépés `0x982f6` az eltelt idő / a képkockánkénti PIT-idő (legalább 1), vagyis a kihagyott képkockákat pótolja; a portban a tick fix, így 1 a helyes (ellenőrizve a visszafejtett kódban).
 - Teszt: `FX_COMBOTRACE=1` kiírja a lezárult kombókat (`combo P1: 2 találat`), `FX_COMBOSTOP=<n>` a képernyőkép-módban n tick
   után, amikor a számláló látszik, készít képet.
 - Legjobb kombó: a meccs elején (a harc újraindításakor) játékosonként 0; a lezárult kombók közül a legnagyobb marad (`0xa185` / `0xa186`,
@@ -210,6 +210,10 @@ Az 1 játékos módban a győzelmek száma `0x96879`, a legyőzöttek bitjei `0x
   A harcos = (eltolás/40 + 2) mod 8 + 1.
 - 2P: a P1 sora y = 1 (kijelölt: 40. oszlop), a P2-é y = 162 (240. oszlop); ablakok (12,50) és (212,50), videók x = 20 / 220; nevek y = 148;
   óra (160,54); hendikep-számjegyek x = 135 / 172, y = 96 (fel/le állítja, 0–7, alap 3; `0x97d16`).
+- Az ablak videója a kijelölt harcosé: léptetéskor az ajtó bezárul, a mostani videó végén töltődik be az új, és az ajtó kinyílik.
+  Javítva: a videó órája (`next`) 0-ról indult, a 32 bites, óránként körbeforduló PIT-időnél fél óránként `now − 0 < 0` lett, így a videó
+  nem indult el, és az ajtó az első nyitás után nem nyílt ki újra. Most a képernyő kezdetének idejéről indul.
+- Teszt: `FX_DOSFE_STATE=0x14 FX_SELTRACE=1` 3 mp-enként jobbra lép (5-ször), és kiírja az ajtó és a videóváltás állapotát.
 - Játékosonként (`0x97d61`…): betöltendő videó, eltolás és cél (40 px egy harcos, 2 px/lépés), az ajtó állapota (1–3 nyílik, 4–6 csukódik; `0x23de9`),
   szélessége (6 nyitva, 48 zárva), „választott” jelző. Léptetéskor az ajtó becsukódik, a futó videó végén töltődik be az új harcosé, és újra kinyílik.
 - 31 mp visszaszámlálás (`0x234332d` órajel); lejártakor az ajtók becsukódnak és a kijelölt harcos lesz a választott. Választás után 2 mp-cel lép tovább.
