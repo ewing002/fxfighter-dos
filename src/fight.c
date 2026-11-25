@@ -914,6 +914,26 @@ static float outside(const float c[3], float half);
 /* Keeps the fighter on the floor (the landing code around FUN_00440f42 / a8290 aligns the
  * lowest foot with the floor height under the fighter). Out of the ring: falls with gravity
  * onto the lower ground at the arena's fall depth, or further if there is nothing below. */
+/* DOS port (saját javítás): kiesés közben a medence már a szélen túl van, és a test a mélybe esik, de a többi
+ * testrész még a dobogó fölött lehet, így belesüllyedt a dobogó oldalába. Ha egy ízület a dobogó felülete alá
+ * került, de még a ring területén van, a harcos a harc vonalán kifelé csúszik (lépésenként 5 cm, legfeljebb 10-szer). */
+static void edge_slide(Fight *f, int i)
+{
+    Player *p = &f->p[i];
+    float h = f->ring_half, c[3];
+    int nb = p->nmesh < ANI_MAX_BONES ? p->nmesh : ANI_MAX_BONES;
+    for (int it = 0; it < 10; it++) {
+        int in = 0;
+        for (int b = 0; b < nb && !in; b++) { fight_joint(f, i, b, c); in = c[2] < -0.03f && outside(c, h) < 0; }
+        if (!in) return;
+        fight_joint(f, i, 7, c);
+        float o0 = outside(c, h);
+        p->s += 0.05f;
+        fight_joint(f, i, 7, c);
+        if (outside(c, h) < o0) p->s -= 0.1f;    /* a másik irány visz kifelé */
+    }
+}
+
 static void ground(Fight *f, int i)
 {
     Player *p = &f->p[i];
@@ -928,6 +948,7 @@ static void ground(Fight *f, int i)
         if (low > floor + 0.002f || p->vz > 0) { p->vz -= 9.8f / FIGHT_HZ; p->z += p->vz / FIGHT_HZ; }
         low = lowest_joint(f, i);
         if (low < floor) { p->z += floor - low; p->vz = 0; }
+        if (f->dos && !f->no_floor) edge_slide(f, i);
         return;
     }
     if (p->mode >= 1 && p->mode <= 3) return;          /* jump arc: move_modes() */

@@ -127,6 +127,12 @@ A nem használt képekhez (DRAW, SUDDEATH, CONTINUE) a megfelelő játékmenet-�
   (`dosfe_combo_record`): a listában az első olyan hely, ahol a találat kisebb, mint a beszúrandó + 1; a sorok a rekordok közt léptetődnek.
   A lista a memóriában van, nem mentődik. A DOS-kód szerinti egyezést (a +1-es eltolás) nem próbáltuk ki élőben.
 
+## Kiesés a ringből (saját javítás)
+- A kiesés esése a Turbo szerinti (`ground`, a medence a szélen túl: a mélybe esik), de a test többi része még a dobogó fölött lehetett,
+  így belesüllyedt a dobogó oldalába. DOS módban (`edge_slide`): ha egy ízület a dobogó teteje alá került, de még a ring területén van,
+  a harcos a harc vonalán kifelé csúszik (5 cm-es lépésekben, tickenként legfeljebb 10-szer). Az eredeti DOS-os viselkedéssel nem vetettük össze.
+- Teszt: `--demo --arena 1 --p1 1 --p2 4 --ticks -15 --screenshot ro.ppm` (a kiesés után 15 tickkel készít képet).
+
 ## Zene (kész a harci részre)
 - A CD-lejátszás MSCDEX-en át (int 2Fh, `0x1510`): `0x33690(meghajtó, sáv)` indít, `0x3378c` újraindítja, ha véget ért
   (automatikus ismétlés; a `-r` kapcsoló kikapcsolja), `0x338ee` leállít; a közös belépő `0x3389b(sáv)`:
