@@ -122,8 +122,10 @@ A nem használt képekhez (DRAW, SUDDEATH, CONTINUE) a megfelelő játékmenet-�
   20 fölött a panel alá van vágva. A port 1 csúszási egységet tesz egy tickenként (a DOS-os lépés `0x982f6`, ezt nem ellenőriztük).
 - Teszt: `FX_COMBOTRACE=1` kiírja a lezárult kombókat (`combo P1: 2 találat`), `FX_COMBOSTOP=<n>` a képernyőkép-módban n tick
   után, amikor a számláló látszik, készít képet.
-- Nyitott: a „TOP TEN BEST COMBOS” lista (`0x1ce64`) még a fix kezdőértékeket mutatja; a `0xa185` / `0xa186` rekordok (harcosonkénti
-  legjobb kombó) követése hiányzik, a lista rendezett beszúrása a rekordtáblával együtt jön.
+- Legjobb kombó: a meccs elején (a harc újraindításakor) játékosonként 0; a lezárult kombók közül a legnagyobb marad (`0xa185` / `0xa186`,
+  a portban `best_combo`). A győztes meccs után (`dos_fe_return`, a DOS `0x1d623`) a két játékos legjobb kombója a TOP TEN listába kerül
+  (`dosfe_combo_record`): a listában az első olyan hely, ahol a találat kisebb, mint a beszúrandó + 1; a sorok a rekordok közt léptetődnek.
+  A lista a memóriában van, nem mentődik. A DOS-kód szerinti egyezést (a +1-es eltolás) nem próbáltuk ki élőben.
 
 ## Zene (kész a harci részre)
 - A CD-lejátszás MSCDEX-en át (int 2Fh, `0x1510`): `0x33690(meghajtó, sáv)` indít, `0x3378c` újraindítja, ha véget ért
@@ -308,7 +310,7 @@ Az 1 játékos módban a győzelmek száma `0x96879`, a legyőzöttek bitjei `0x
 - A bemutató harc után (a soron következő videó előtt), CD 0 (nincs zene), `front/hiscore.cmp` (paletta, betűk a `0xfd20`-tól), 8 mp (`0x919998` órajel)
   vagy gombnyomásig (az megszakítja a videót is). Hívásonként váltakozik (`0x9707c`, először a combo-lista):
   - „TOP TEN BEST COMBOS” (`0x1ce64`): `0x9a16c` 10 szó (harcos << 8 | találatszám), sorok y = 16·i + 32, a név x = 0x3a, a szám x = 0xc0.
-    A portban a kezdőértékek fixek (a találatszámlálót a harcmotor nem vezeti).
+    A portban a kezdőértékek a DOS-os kezdőértékek; a meccs végi beszúrás a harcmotorból jön (lásd Kombószámláló).
   - Legjobb idők (`0x30d17`, sorok `0x30e79`): 20 sor; 96 képkockányi (a számláló 2-esével, `0xbe`-ig) várakozás után a lista függőlegesen görög
     (`0xb2` pixelig, a sorok 16 magasak), a végén 400 lépés pihenő. A szöveget a 0x27..0xb6 sorokra vágja (`0x30fbd`). Oszlopok: sorszám x = 4,
     név x = 0x2c, az idő percei x = 0x6c (ha nem 0), másodpercei x = 0x90, a harcos neve x = 0xd0; fejléc NAME / TIME / CHARACTER y = 12.

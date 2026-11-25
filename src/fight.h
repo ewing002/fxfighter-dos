@@ -159,6 +159,7 @@ typedef struct {
     /* DOS kombószámláló (a támadónként): 0xb818c = a jelenlegi kombó találatai az első után, 0xb8194 = a kijelzett (lezárult) kombó,
      * 0xb8174 = a kijelzés hossza (100 tick), 0xa4372 = a csúszás helye, 0xa43c4 = a fázis (0 be, 1 megáll, 2 ki, 3 kész) */
     int    acombo[2], acombo_shown[2], acombo_t[2], acombo_slide[2], acombo_phase[2];
+    int    best_combo[2];  /* DOS 0x9a185/0x9a186: a meccs legjobb lezárult kombója játékosonként (a kijelzett találatszám) */
     int    hit_part[2];    /* c6f00: the victim's body part the hit landed on (bone group of the effect) */
     /* sprite effect requests for the front end (0x44c666, at most 4 per frame): player, bone group
      * (row of 0x4aa510, -2 = the fighter's floor position), effect id of the .slb libraries */

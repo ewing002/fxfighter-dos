@@ -1301,6 +1301,21 @@ typedef struct { char name[12]; int32_t time; char chr[12]; } HiRec;     /* 0x1c
 static HiRec g_hi[20];
 static int g_hi_ok;
 static uint16_t g_combo[10] = { 2307, 1026, 514, 770, 1282, 1793, 1025, 2049, 1537, 257 };   /* 0x9a16c: harcos << 8 | találat */
+
+/* DOS FUN_0001d623: a meccs végén (győzelemnél) a két játékos legjobb kombója bekerül a top 10-be. A ciklus a
+ * helyeken belül halad, és minden helyen előbb az 1., aztán a 2. játékost nézi; a beszúrás a találatot (+1) menti.
+ * (A DOS-kód szerinti egyezést nem próbáltuk ki élőben.) */
+void dosfe_combo_record(const int best[2])
+{
+    for (int i = 0; i < 10; i++)
+        for (int p = 0; p < 2; p++) {
+            if ((g_combo[i] & 0xff) < best[p] + 1) {
+                for (int k = 9; k > i; k--) g_combo[k] = g_combo[k - 1];
+                g_combo[i] = (uint16_t)((g_fighter[p] << 8) | ((best[p] + 1) & 0xff));
+                return;
+            }
+        }
+}
 int64_t dosfe_total_pit;                    /* a ladder meccseinek összideje PIT-órajelben (a main.c gyűjti; 0xb8434 + 0xb8438) */
 
 static void pref_path(char *out, size_t n, const char *name)

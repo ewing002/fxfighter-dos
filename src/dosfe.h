@@ -62,6 +62,7 @@ enum { DOSFE_RES_NONE = 0, DOSFE_RES_P1 = 2, DOSFE_RES_P2 = 3, DOSFE_RES_ABORT =
 
 extern int dosfe_wins[2];             /* az utolsó meccs nyert körei (a main.c tölti: a torna eredménylistájához) */
 extern int64_t dosfe_total_pit;       /* a ladder meccseinek összideje (PIT-órajel), a main.c gyűjti */
+void dosfe_combo_record(const int best[2]);   /* a meccs legjobb kombói a TOP TEN BEST COMBOS listába (0x1d623) */
 
 
 void dosfe_init(const DosFeHost *host);

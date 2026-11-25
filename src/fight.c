@@ -1155,6 +1155,7 @@ void fight_reset(Fight *f)
     memset(f->acombo, 0, sizeof f->acombo); memset(f->acombo_shown, 0, sizeof f->acombo_shown);
     memset(f->acombo_t, 0, sizeof f->acombo_t); memset(f->acombo_slide, 0, sizeof f->acombo_slide);
     memset(f->acombo_phase, 0, sizeof f->acombo_phase);
+    memset(f->best_combo, 0, sizeof f->best_combo);
     f->ox = 0; f->oy = 0; f->ang = 1.5707963f;      /* line along world +Y, a8280/4 = -1 / +1 */
     if (f->ring_half <= 0) f->ring_half = 5.04f;
     for (int i = 0; i < 2; i++) {
@@ -1186,6 +1187,7 @@ static void combo_tick(Fight *f, int i)
     if (!f->p[i ^ 1].in_react && f->acombo[i] > 0) {       /* az áldozat már nem reagál: a kombó lezárult */
         f->acombo_shown[i] = f->acombo[i]; f->acombo[i] = 0;
         f->acombo_t[i] = 100; f->acombo_slide[i] = 0; f->acombo_phase[i] = 0;
+        if (f->acombo_shown[i] + 1 > f->best_combo[i]) f->best_combo[i] = f->acombo_shown[i] + 1;   /* DOS 0x3396: a legjobb kombó */
         if (getenv("FX_COMBOTRACE")) printf("combo P%d: %d találat\n", i + 1, f->acombo_shown[i] + 1);
     }
     if (f->acombo_shown[i] <= 0) return;

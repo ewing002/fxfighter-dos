@@ -2408,6 +2408,8 @@ static void dos_fe_return(int result)
 {
     g_dos_result = result;
     dosfe_wins[0] = g_fight.p[0].wins; dosfe_wins[1] = g_fight.p[1].wins;
+    if ((result & 0xff) == DOSFE_RES_P1 || (result & 0xff) == DOSFE_RES_P2)   /* DOS: a győztes meccs után (0x1d623) */
+        dosfe_combo_record(g_fight.best_combo);
     g_dcont.on = 0;
     g_fight_paused = 0;
     sprfx_clear();
