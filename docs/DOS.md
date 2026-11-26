@@ -144,6 +144,11 @@ A nem használt képekhez (DRAW, SUDDEATH, CONTINUE) a megfelelő játékmenet-�
   `gcc -O2 -municode -mwindows launcher/dos_launcher.c res.o -o fxfighter-dos-launcher.exe -lcomctl32 -lshell32 -lole32 -luuid`.
 - Teszt: `fxfighter-dos-launcher.exe --check` (beolvassa és visszaírja a beállításokat, 0-val lép ki).
 - Nincs benne a billentyűkiosztás szerkesztése (a játékbeli menü és a `key1..12` sorok használhatók).
+- Launcher-szabályok (mint a Tristan és a Walker launcherénél): az ablak a képernyő közepén nyílik és előtérbe kerül; beavatkozás
+  nélkül a beállított idő után magától indítja a játékot (Auto-start: Off/3/5/10/15/20/30/60 s, alapból 10, a `launcher.cfg`-ben
+  `autostart=N`). A visszaszámlálás a Play gombon látszik („Play (9)”); az első 1 mp után az egér 4 pixelnél nagyobb mozdulata vagy egy
+  lenyomott gomb/billentyű leállítja. Ha a játékfájlok hiányoznak, nincs visszaszámlálás. Teszt: `FXDOS_LAUNCHER_TEST=1` kikapcsolja a
+  bemenetfigyelést (ellenőrizve: 3 mp-es beállítással elindul, Off-nál nem, egérmozdulatra leáll).
 
 ## Fekvő harcos a talajon (saját javítás)
 - A talajszintet a legalacsonyabb csúcs adta (`lowest_joint`); fekvő harcosnál (a legyőzött, mozdulat stance 7) egyetlen kilógó testrész

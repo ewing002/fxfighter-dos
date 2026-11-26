@@ -107,12 +107,50 @@ enum {
     ID_RINGOUTS, ID_RINGGUARD, ID_RUMBLE, ID_CHALLENGER, ID_QUICK,
     ID_MUSIC, ID_SFX, ID_MUSICV, ID_SFXV,
     ID_DIFF, ID_SPEED, ID_HC1, ID_HC2,
-    ID_SAVE, ID_PLAY, ID_RESET, ID_CLOSE, ID_STATUS, ID_GAMEINFO
+    ID_SAVE, ID_PLAY, ID_RESET, ID_CLOSE, ID_STATUS, ID_GAMEINFO, ID_AUTO
 };
 
 static HWND g_wnd;
 static HFONT g_font;
 static int g_check_only;
+
+/* Szabály minden launcherre: ha beavatkozás nélkül eltelik a beállított idő (alap 10 mp), a játék magától indul.
+ * A visszaszámlálás a Play gombon látszik; valódi bemenet (az egér 4 pixelnél többet mozdul, vagy lenyomott gomb/billentyű)
+ * leállítja. Az első 1 mp nem számít (az indító kattintás). 100 ms-os időzítő; FXDOS_LAUNCHER_TEST=1: nincs bemenetfigyelés. */
+#define ID_TIMER 1
+#define GRACE_TICKS 10
+static const int AUTO_CHOICES[] = { 0, 3, 5, 10, 15, 20, 30, 60 };       /* másodperc, 0 = ki */
+#define N_AUTO ((int)(sizeof AUTO_CHOICES / sizeof AUTO_CHOICES[0]))
+static int g_auto_secs = 10, g_countdown, g_ticks, g_tick_in_sec;
+static POINT g_base_pos;
+
+static int user_input(void)
+{
+    POINT p;
+    if (GetCursorPos(&p) && (abs(p.x - g_base_pos.x) > 4 || abs(p.y - g_base_pos.y) > 4)) return 1;
+    for (int vk = 1; vk < 255; vk++) if (GetAsyncKeyState(vk) & 0x8000) return 1;
+    return 0;
+}
+
+/* launcher.cfg (a beállítási mappában): az automatikus indítás ideje, autostart=N */
+static void launcher_cfg_load(void)
+{
+    wchar_t p[MAX_PATH]; swprintf(p, MAX_PATH, L"%lslauncher.cfg", g_pref_dir);
+    FILE *f = _wfopen(p, L"r");
+    if (!f) return;
+    char line[128]; int v;
+    while (fgets(line, sizeof line, f)) if (sscanf(line, "autostart=%d", &v) == 1 && v >= 0 && v <= 600) g_auto_secs = v;
+    fclose(f);
+}
+
+static void launcher_cfg_save(void)
+{
+    wchar_t p[MAX_PATH]; swprintf(p, MAX_PATH, L"%lslauncher.cfg", g_pref_dir);
+    FILE *f = _wfopen(p, L"w");
+    if (!f) return;
+    fprintf(f, "autostart=%d\n", g_auto_secs);
+    fclose(f);
+}
 
 static HWND C(int id) { return GetDlgItem(g_wnd, id); }
 static void set_check(int id, int v) { SendMessageW(C(id), BM_SETCHECK, v ? BST_CHECKED : BST_UNCHECKED, 0); }
@@ -271,6 +309,16 @@ static void build_ui(void)
     mk(L"msctls_trackbar32", L"", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 370, y + 54, 110, 26, ID_SFX);
     SendMessageW(C(ID_SFX), TBM_SETRANGE, TRUE, MAKELONG(0, 10));
     mk(L"STATIC", L"", SS_RIGHT, 486, y + 57, 24, 20, ID_SFXV);
+    label(L"Auto-start", 282, y + 84, 80);
+    {
+        HWND c = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 370, y + 82, 110, 200, ID_AUTO);
+        for (int i = 0; i < N_AUTO; i++) {
+            wchar_t b[32];
+            if (AUTO_CHOICES[i]) swprintf(b, 32, L"%d s", AUTO_CHOICES[i]); else wcscpy(b, L"Off");
+            int k = (int)SendMessageW(c, CB_ADDSTRING, 0, (LPARAM)b);
+            SendMessageW(c, CB_SETITEMDATA, k, AUTO_CHOICES[i]);
+        }
+    }
 
     y = 130;
     mk(L"BUTTON", L"Fight", BS_GROUPBOX, 10, y, 510, 170, 0);
@@ -303,10 +351,39 @@ static void build_ui(void)
     mk(L"BUTTON", L"Close", BS_PUSHBUTTON | WS_TABSTOP, 450, 452, 70, 28, ID_CLOSE);
 }
 
+static void show_countdown(void)
+{
+    wchar_t t[32];
+    if (g_countdown > 0) swprintf(t, 32, L"Play (%d)", g_countdown); else wcscpy(t, L"Play");
+    SetWindowTextW(C(ID_PLAY), t);
+}
+
+static void stop_countdown(void)
+{
+    if (g_countdown > 0) { g_countdown = 0; KillTimer(g_wnd, ID_TIMER); show_countdown(); }
+}
+
 static LRESULT CALLBACK wnd_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     switch (m) {
+    case WM_TIMER:                                  /* 100 ms-onként */
+        if (w == ID_TIMER && g_countdown > 0) {
+            if (g_ticks < GRACE_TICKS) { g_ticks++; GetCursorPos(&g_base_pos); return 0; }
+            if (!getenv("FXDOS_LAUNCHER_TEST") && user_input()) { stop_countdown(); return 0; }
+            if (++g_tick_in_sec >= 10) {
+                g_tick_in_sec = 0;
+                if (--g_countdown == 0) { KillTimer(h, ID_TIMER); show_countdown(); do_play(); return 0; }
+                show_countdown();
+            }
+        }
+        return 0;
     case WM_COMMAND:
+        if (LOWORD(w) == ID_AUTO && HIWORD(w) == CBN_SELCHANGE) {
+            int i = (int)SendMessageW(C(ID_AUTO), CB_GETCURSEL, 0, 0);
+            if (i >= 0) g_auto_secs = (int)SendMessageW(C(ID_AUTO), CB_GETITEMDATA, i, 0);
+            launcher_cfg_save();
+            return 0;
+        }
         switch (LOWORD(w)) {
         case ID_SAVE: do_save(0); update_gameinfo(); break;
         case ID_PLAY: do_play(); break;
@@ -341,6 +418,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show)
 
     pref_init();
     cfg_load();
+    launcher_cfg_load();
     g_check_only = cmd && wcsstr(cmd, L"--check");
     if (g_check_only) return cfg_save() ? 0 : 1;      /* a beolvasott és visszaírt fájl próba */
 
@@ -359,8 +437,24 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show)
     ui_from_cfg();
     update_gameinfo();
     set_status(L"");
+    {   /* az automatikus indítás ideje a legördülőben; visszaszámlálás csak akkor, ha a játék indítható */
+        int k = 0, n = (int)SendMessageW(C(ID_AUTO), CB_GETCOUNT, 0, 0);
+        for (int i = 0; i < n; i++) if ((int)SendMessageW(C(ID_AUTO), CB_GETITEMDATA, i, 0) == g_auto_secs) k = i;
+        SendMessageW(C(ID_AUTO), CB_SETCURSEL, k, 0);
+        g_countdown = IsWindowEnabled(C(ID_PLAY)) ? g_auto_secs : 0;
+    }
+    GetCursorPos(&g_base_pos);
+    show_countdown();
+    if (g_countdown > 0) SetTimer(g_wnd, ID_TIMER, 100, NULL);
     ShowWindow(g_wnd, SW_SHOW);
     UpdateWindow(g_wnd);
+    {   /* előtérbe kerül akkor is, ha egy másik program indította */
+        keybd_event(VK_MENU, 0, 0, 0);
+        keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0);
+        SetWindowPos(g_wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        SetWindowPos(g_wnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        SetForegroundWindow(g_wnd);
+    }
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
