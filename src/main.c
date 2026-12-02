@@ -27,6 +27,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#ifdef _WIN32
+#include <direct.h>
+#define mkdir_p(d) _mkdir(d)
+#else
+#include <sys/stat.h>
+#define mkdir_p(d) mkdir(d, 0755)
+#endif
 #include "assets.h"
 #include "fight.h"
 #include "fe3d_gl.h"
@@ -52,6 +59,13 @@ typedef struct {
     int     id;
     int     clip;
     float   time;
+    uint8_t *px;                 /* a textúralap indexei (bank_match: a bőr texelének keresése) */
+    int     skin_ok, skin_mask;  /* bank_match: mely TXBANKn-hez van texel (bitek), és kész-e a gyorsítótár */
+    float   skin_uv[9][16][2];   /* bankonként és részenként (csempénként) a textúra texelje */
+    int     skin_mode[9];        /* bankonként a leggyakoribb index (0..15) */
+    char    texname[16];         /* a textúralap neve export/cseréhez: "f4", "f4b" */
+    int     neck_bank;           /* a nyak bankja = a bőr (a generált textúra csak erre kerül: a kesztyű nem bőr) */
+    GLuint  gen_tex[9];          /* bankonként a generált bőrtextúra (bank_tex) */
 } Fighter;
 
 typedef struct {
@@ -111,8 +125,8 @@ static int  g_bank0_front;                      /* sound bank 0 holds frontend.f
 
 /* ---- options (saved in the user's preferences folder) ---- */
 typedef struct { int fullscreen, vsync, music, sfx, rounds, round_secs, ringouts, rumble, difficulty, hc[2], speed, ring_guard, input_buffer, det[7], quick_cont, challenger,
-                 autosave, lod[2], wide, widefill; } Config;    /* DOS: a statisztika mentése, modell-részletesség (DETAIL), SCREEN WIDE */
-static Config g_cfg = { 0, 1, 6, 9, 3, 60, 1, 1, 4, { 3, 3 }, 1, 1, 4, { 1, 1, 1, 1, 2, 2, 1 }, 0, 1, 0, { 1, 1 }, 0, 1 };   /* difficulty: CPU level 0..7 (0x4a587c); hc: handicap
+                 autosave, lod[2], wide, widefill, bankmatch, bankscale, banktex, texdump, texhd; } Config;    /* DOS: a statisztika mentése, modell-részletesség (DETAIL), SCREEN WIDE */
+static Config g_cfg = { 0, 1, 6, 9, 3, 60, 1, 1, 4, { 3, 3 }, 1, 1, 4, { 1, 1, 1, 1, 2, 2, 1 }, 0, 1, 0, { 1, 1 }, 0, 1, 1, 100, 1, 0, 1 };   /* difficulty: CPU level 0..7 (0x4a587c); hc: handicap
                                                                  * 0..7 (0x4a5878, shown 1..8; the original's default is 2) */
 /* game speed 1..3 (0x4a5899): PIT ticks per fight frame from 0x4a1cf0 (24850, 19880, 17890),
  * i.e. 48, 60 and 66.7 Hz */
@@ -197,6 +211,134 @@ static GLuint upload_indexed(const uint8_t *idx, int sw, int sh, const Rgb *pal,
     return t;
 }
 
+/* ---- textúra-export és -csere (tex_dump / tex_hd) ----
+ * Export: a palettával kiszínezett textúra 32 bites TGA-ként a <játék>/textures_dump/ mappába (a fájl neve a .cmp neve
+ * .tga kiterjesztéssel, pl. f4.tga, floor_h3.tga, pic3.tga). Csere: ha van <játék>/textures/<név>.tga, azt tölti be
+ * bármilyen felbontásban (HD csomag); ilyenkor a színek a TGA-éi, nem az aréna palettájáé. Bővítés, nem az eredetiből. */
+static char g_pac_dir[1024];
+static int g_tex_noreplace;                    /* a teljes exportnál ne töltse be a cseréket */
+
+static void tex_basename(const char *path, char *out, size_t n)
+{
+    const char *b = path;
+    for (const char *p = path; *p; p++) if (*p == '/' || *p == '\\') b = p + 1;
+    snprintf(out, n, "%s", b);
+    char *dot = strrchr(out, '.');
+    if (dot) *dot = 0;
+}
+
+static int tex_dump_on(void)
+{
+    const char *e = getenv("FX_TEXDUMP");
+    return (e && *e && *e != '0') || g_cfg.texdump;
+}
+
+static void tga_write(const char *fn, const uint8_t *idx, int w, int h, const Rgb *pal)
+{
+    FILE *f = fopen(fn, "wb");
+    if (!f) return;
+    uint8_t hd[18] = { 0, 0, 2 };
+    hd[12] = w & 255; hd[13] = w >> 8; hd[14] = h & 255; hd[15] = h >> 8; hd[16] = 32; hd[17] = 0x28;   /* felülről lefelé, 8 bit alfa */
+    fwrite(hd, 1, 18, f);
+    uint8_t *row = malloc((size_t)w * 4);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            Rgb c = pal[idx[y * w + x]];
+            row[x*4+0] = c.b; row[x*4+1] = c.g; row[x*4+2] = c.r; row[x*4+3] = 255;
+        }
+        fwrite(row, 1, (size_t)w * 4, f);
+    }
+    free(row);
+    fclose(f);
+}
+
+/* 24/32 bites, tömörítetlen (2) vagy RLE (10) TGA -> RGBA, felülről lefelé */
+static uint8_t *tga_read(const char *fn, int *ow, int *oh)
+{
+    FILE *f = fopen(fn, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    uint8_t *d = n > 18 ? malloc((size_t)n) : NULL;
+    if (!d || fread(d, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(d); return NULL; }
+    fclose(f);
+    int type = d[2], w = d[12] | d[13] << 8, h = d[14] | d[15] << 8, bpp = d[16], top = d[17] & 0x20;
+    int bp = bpp / 8;
+    if ((type != 2 && type != 10) || (bpp != 24 && bpp != 32) || d[1] || w <= 0 || h <= 0 || w > 8192 || h > 8192) {
+        fprintf(stderr, "%s: unsupported TGA (only 24/32-bit truecolour)\n", fn); free(d); return NULL;
+    }
+    const uint8_t *p = d + 18 + d[0], *end = d + n;
+    uint8_t *out = calloc((size_t)w * h, 4);
+    long tot = (long)w * h, i = 0;
+    while (i < tot) {
+        int cnt = 1, rle = 0;
+        if (type == 10) { if (p >= end) break; cnt = (*p & 0x7f) + 1; rle = *p++ & 0x80; }
+        for (int k = 0; k < cnt && i < tot; k++, i++) {
+            if (p + bp > end) { i = tot; break; }
+            long y = i / w, x = i % w, row = top ? y : h - 1 - y;
+            uint8_t *o = out + (row * w + x) * 4;
+            o[0] = p[2]; o[1] = p[1]; o[2] = p[0]; o[3] = bp == 4 ? p[3] : 255;
+            if (!rle || k == cnt - 1) p += bp;
+        }
+    }
+    free(d);
+    *ow = w; *oh = h;
+    return out;
+}
+
+#ifndef GL_GENERATE_MIPMAP
+#define GL_GENERATE_MIPMAP 0x8191
+#endif
+static GLuint upload_rgba(const uint8_t *src, int sw, int sh)
+{
+    int w = next_pot(sw), h = next_pot(sh);
+    GLint mx = 0; glGetIntegerv(GL_MAX_TEXTURE_SIZE, &mx);
+    if (mx > 0) { if (w > mx) w = mx; if (h > mx) h = mx; }
+    uint8_t *rgba = (uint8_t *)src;
+    if (w != sw || h != sh) {
+        rgba = malloc((size_t)w * h * 4);
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                memcpy(rgba + ((size_t)y * w + x) * 4, src + ((size_t)(y * sh / h) * sw + x * sw / w) * 4, 4);
+    }
+    GLuint t;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexParameteri(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, GL_TRUE);   /* GL 1.4: a nagy felbontású lapok kicsinyítve se villogjanak */
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    if (rgba != src) free(rgba);
+    return t;
+}
+
+/* az indexelt textúra feltöltése, közben export és csere a fájlnév (pl. "fight/fighters/f4.cmp") alapján */
+static GLuint tex_indexed(const char *name, const uint8_t *px, int w, int h, const Rgb *pal)
+{
+    char base[128], fn[1400];
+    tex_basename(name, base, sizeof base);
+    if (tex_dump_on()) {
+        snprintf(fn, sizeof fn, "%stextures_dump", g_pac_dir); mkdir_p(fn);
+        snprintf(fn, sizeof fn, "%stextures_dump/%s.tga", g_pac_dir, base);
+        FILE *e = fopen(fn, "rb");
+        if (e) fclose(e);                                   /* a már kiírtat nem írja felül (az első paletta marad) */
+        else { tga_write(fn, px, w, h, pal); printf("texture dumped: %s\n", fn); }
+    }
+    if (g_cfg.texhd && !g_tex_noreplace) {
+        int tw, th;
+        snprintf(fn, sizeof fn, "%stextures/%s.tga", g_pac_dir, base);
+        uint8_t *rgba = tga_read(fn, &tw, &th);
+        if (rgba) {
+            GLuint t = upload_rgba(rgba, tw, th);
+            free(rgba);
+            printf("texture replaced: %s (%dx%d)\n", fn, tw, th);
+            return t;
+        }
+    }
+    return upload_indexed(px, w, h, pal, 0);
+}
+
 static GLuint load_cmp_tex(const char *fmt, int a, int w, const Rgb *pal)
 {
     size_t sz, usz;
@@ -204,7 +346,8 @@ static GLuint load_cmp_tex(const char *fmt, int a, int w, const Rgb *pal)
     if (!d) return 0;
     uint8_t *px = cmp_decode(d, sz, &usz);
     if (!px) return 0;
-    GLuint t = upload_indexed(px, w, (int)(usz / (size_t)w), pal, 0);
+    char nm[256]; snprintf(nm, sizeof nm, fmt, a);
+    GLuint t = tex_indexed(nm, px, w, (int)(usz / (size_t)w), pal);
     free(px);
     return t;
 }
@@ -282,7 +425,7 @@ static int arena_load(Arena *a, int id)
     g_fight.no_floor = a->detail == 0;
     if (dos_bg) {
         size_t np; const uint8_t *px = dos_pic_split(dos_bg, dos_usz, NULL, &np);
-        a->bg_tex = upload_indexed(px, 640, (int)(np / 640), a->pal, 0);
+        { char nm[64]; snprintf(nm, sizeof nm, "fight/bgrounds/pic%x.cmp", id); a->bg_tex = tex_indexed(nm, px, 640, (int)(np / 640), a->pal); }
         free(dos_bg);
     } else a->bg_tex = load_cmp_tex("fight/bgrounds/pic%x.cmp", id, 640, a->pal);
     d = getf("fight/fighters/fi%d.cmp", id, &sz);
@@ -307,6 +450,8 @@ static void fighter_free(Fighter *f)
     ani_free(&f->anim);
     moveset_free(&f->moves);
     if (f->tex) glDeleteTextures(1, &f->tex);
+    for (int n = 0; n < 9; n++) if (f->gen_tex[n]) glDeleteTextures(1, &f->gen_tex[n]);
+    free(f->px);
     memset(f, 0, sizeof *f);
 }
 
@@ -350,6 +495,8 @@ static void jerzan_body(Fighter *f)
     for (int j = 0; j < n; j++) model_free(&mg[j]);
 }
 
+static GLuint load_fighter_sheet(const Fighter *f, int id, int alt, const Rgb *pal);
+
 static int fighter_load(Fighter *f, int id, const Rgb *pal)
 {
     int clip = f->clip;
@@ -370,7 +517,12 @@ static int fighter_load(Fighter *f, int id, const Rgb *pal)
     if (id == 12) jerzan_body(f);
     d = getf("fight/fighters/f%d.ani", id, &sz);
     if (!d || !ani_load(d, sz, &f->anim)) { fprintf(stderr, "bad anim f%d\n", id); return 0; }
-    f->tex = load_cmp_tex(alt ? "fight/fighters/f%db.cmp" : "fight/fighters/f%d.cmp", id, 256, pal);
+    f->tex = load_fighter_sheet(f, id, alt, pal);
+    snprintf(f->texname, sizeof f->texname, "f%d%s", id, alt ? "b" : "");
+    free(f->px); f->px = NULL; f->skin_ok = 0;
+    for (int n = 0; n < 9; n++) if (f->gen_tex[n]) { glDeleteTextures(1, &f->gen_tex[n]); f->gen_tex[n] = 0; }
+    { size_t psz, pusz; const uint8_t *pd = getf(alt ? "fight/fighters/f%db.cmp" : "fight/fighters/f%d.cmp", id, &psz);
+      if (pd) { f->px = cmp_decode(pd, psz, &pusz); if (f->px && pusz < 65536) { free(f->px); f->px = NULL; } } }
     f->clip = clip < f->anim.nclips ? clip : 0;
     size_t hs, ss;
     const uint8_t *hd = getf("fight/moves/f%d.hdr", id, &hs), *sd = getf("fight/moves/f%d.ste", id, &ss);
@@ -431,6 +583,11 @@ typedef struct { int kind, smooth, base, range; float ka, kd, ks, pw; } Shade;
 
 /* the material's bank number from its name: TXBANK6 -> 6, FBANK2 -> 2, TXGFLOOR3 -> 3 */
 static int mat_bank(const char *s) { while (*s && (*s < '0' || *s > '9')) s++; return atoi(s); }
+
+static int g_skin_mask;                           /* a rajzolt harcos: mely lapos BANKn-hez van textúra-texel (bitek, bank_match) */
+static float g_skin_uv[9][16][2];                 /* bankonként és részenként a texel a textúralapon */
+static GLuint g_skin_gen[9];                      /* bankonként a generált bőrtextúra (0 = nincs) */
+static int g_skin_neck;                           /* a rajzolt harcos bőr-bankja (a nyak anyaga) */
 
 static Shade shade_of(const char *mn, int textured)
 {
@@ -557,6 +714,120 @@ static void shade_color(const Shade *sh, float l)
     }
 }
 
+/* Generált bőrtextúra a lapos bőr-lapokhoz (bank_tex): 64x64, ismétlődő, a bank saját színeiből (a leggyakoribb index körül ±2):
+ * lassú, nagy foltok (izom-árnyalat) és finom szemcse. A palettaindexek a bank 16-os tartományán belül maradnak. */
+static unsigned noise_hash(int x, int y, unsigned seed)
+{
+    unsigned h = (unsigned)x * 374761393u + (unsigned)y * 668265263u + seed * 2246822519u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return h ^ (h >> 16);
+}
+static float noise_lattice(int x, int y, int period, unsigned seed)       /* 0..1, ismétlődik */
+{
+    return (noise_hash(((x % period) + period) % period, ((y % period) + period) % period, seed) & 1023) / 1023.0f;
+}
+static float noise_smooth(float fx, float fy, int period, unsigned seed)
+{
+    int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
+    float tx = fx - x0, ty = fy - y0;
+    tx = tx * tx * (3 - 2 * tx); ty = ty * ty * (3 - 2 * ty);
+    float a = noise_lattice(x0, y0, period, seed), b = noise_lattice(x0 + 1, y0, period, seed);
+    float c = noise_lattice(x0, y0 + 1, period, seed), d = noise_lattice(x0 + 1, y0 + 1, period, seed);
+    return (a + (b - a) * tx) * (1 - ty) + (c + (d - c) * tx) * ty;
+}
+static void gen_skin_indices(uint8_t *px, int base, int mode, int bank)
+{
+    for (int y = 0; y < 64; y++)
+        for (int x = 0; x < 64; x++) {
+            float low = noise_smooth(x / 8.0f, y / 8.0f, 8, 11u + (unsigned)bank)
+                      + 0.5f * noise_smooth(x / 4.0f, y / 4.0f, 16, 23u + (unsigned)bank);   /* 0..1,5 */
+            float fine = noise_lattice(x, y, 64, 37u + (unsigned)bank);
+            float off = (low / 1.5f - 0.5f) * 3.2f + (fine - 0.5f) * 1.2f;                    /* kb. -2..+2 */
+            int d = mode + (int)floorf(off + 0.5f);
+            if (d < 0) d = 0;
+            if (d > 15) d = 15;
+            px[y * 64 + x] = (uint8_t)(base + d);
+        }
+}
+
+static GLuint gen_skin_tex(const char *tname, int base, int mode, int bank, const Rgb *pal)
+{
+    if (!pal || mode < 0) return 0;
+    uint8_t px[64 * 64];
+    gen_skin_indices(px, base, mode, bank);
+    char nm[64];
+    snprintf(nm, sizeof nm, "%s_skin%d", tname && *tname ? tname : "f", bank);   /* pl. f4_skin3.tga */
+    return tex_indexed(nm, px, 64, 64, pal);
+}
+
+/* Bőr a textúralapba (tex_hd): a modell azon csempéi, amelyeket egyetlen TXBANK-os rész sem használ, és egyszínűek
+ * (a lapos BANK-részek, kéz és nyak használják), a nyak bankjának generált bőrmintáját kapják. A kimentett és
+ * szerkeszthető lapon így már ott a bőr. A f->px (a bank_match texel-keresés) nem változik. */
+static void paint_fighter_sheet(const Fighter *f, uint8_t *sheet)
+{
+    int nb = f->nparts < ANI_MAX_BONES ? f->nparts : ANI_MAX_BONES;
+    int nc[9] = { 0 }, nbk = 0;
+    if (6 < nb) {
+        const Model *pm = &f->parts[6];
+        for (int i = 0; i < pm->nfaces; i++) {
+            int mi = pm->faces[i].mat;
+            if (mi < 1 || mi > pm->nmats) continue;
+            int n = mat_bank(pm->mats[mi - 1]);
+            if (n >= 1 && n <= 8) nc[n]++;
+        }
+        for (int n = 1; n <= 8; n++) if (nc[n] > nc[nbk]) nbk = n;
+    }
+    if (!nbk) return;
+    int base = g_bank0 + 16 * (nbk - 1), hist[16] = { 0 }, mode = 0;   /* a bőr leggyakoribb színe a lapon (a nyak bankjából) */
+    for (int i = 0; i < 256 * 256; i++) { int d = sheet[i] - base; if (d >= 0 && d < 16) hist[d]++; }
+    for (int d = 1; d < 16; d++) if (hist[d] > hist[mode]) mode = d;
+    for (int t = 0; t < 16; t++) {
+        int tx = 0;                                   /* a csempét használja-e textúrázott rész (a b-edik rész csempéje: b & 15) */
+        for (int b = t; b < nb; b += 16) {
+            const Model *pm = &f->parts[b];
+            for (int i = 0; i < pm->nfaces; i++) {
+                int mi = pm->faces[i].mat;
+                if (mi >= 1 && mi <= pm->nmats && !strncmp(pm->mats[mi - 1], "TXBANK", 6)) tx++;
+            }
+        }
+        if (tx) continue;
+        int x0 = (t % 4) * 64, y0 = (t / 4) * 64, c = sheet[y0 * 256 + x0], flat = 1;
+        for (int y = y0; y < y0 + 64 && flat; y++)
+            for (int x = x0; x < x0 + 64; x++) if (sheet[y * 256 + x] != c) { flat = 0; break; }
+        if (!flat) continue;
+        uint8_t tile[64 * 64];
+        gen_skin_indices(tile, base, mode, nbk);
+        for (int y = 0; y < 64; y++) memcpy(sheet + (y0 + y) * 256 + x0, tile + y * 64, 64);
+    }
+}
+
+/* a harcos textúralapja: export (eredeti + bőrös), bőr beírása és csere, a kapcsoló szerint */
+static GLuint load_fighter_sheet(const Fighter *f, int id, int alt, const Rgb *pal)
+{
+    const char *cf = alt ? "fight/fighters/f%db.cmp" : "fight/fighters/f%d.cmp";
+    size_t sz, usz;
+    const uint8_t *d = getf(cf, id, &sz);
+    if (!d) return 0;
+    uint8_t *px = cmp_decode(d, sz, &usz);
+    if (!px) return 0;
+    char nm[256];
+    snprintf(nm, sizeof nm, cf, id);
+    int h = (int)(usz / 256);
+    if (tex_dump_on() && usz == 65536) {              /* az eredeti lap: textures_dump\orig\ */
+        char base[128], fn[1400];
+        tex_basename(nm, base, sizeof base);
+        snprintf(fn, sizeof fn, "%stextures_dump", g_pac_dir); mkdir_p(fn);
+        snprintf(fn, sizeof fn, "%stextures_dump/orig", g_pac_dir); mkdir_p(fn);
+        snprintf(fn, sizeof fn, "%stextures_dump/orig/%s.tga", g_pac_dir, base);
+        FILE *e = fopen(fn, "rb");
+        if (e) fclose(e); else tga_write(fn, px, 256, 256, pal);
+    }
+    if (usz == 65536 && (g_cfg.texhd || g_tex_noreplace)) paint_fighter_sheet(f, px);
+    GLuint t = tex_indexed(nm, px, 256, h, pal);     /* a bőrös lap: textures_dump\, vagy a textures\ csere */
+    free(px);
+    return t;
+}
+
 static void draw_model(const Model *m, GLuint tex, int tile)
 {
     const float in = 0.5f / 64.0f;
@@ -585,15 +856,20 @@ static void draw_model(const Model *m, GLuint tex, int tile)
         if (f->v[0] >= m->nverts || f->v[1] >= m->nverts || f->v[2] >= m->nverts) continue;
         static char empty[32];
         const char *mn = (f->mat && f->mat <= m->nmats) ? m->mats[f->mat - 1] : empty;
-        int textured = (mn[0] == 'T' && mn[1] == 'X' && m->uvs && tex && (g_draw_mode & DM_TEX));
+        char skinmn[16]; int skinflat = 0, skinbank = 0;
+        if (g_skin_mask && tex && !strncmp(mn, "BANK", 4) && mat_bank(mn) >= 1 && mat_bank(mn) <= 8 && (g_skin_mask & (1 << mat_bank(mn))) && (g_draw_mode & DM_TEX)) {   /* bank_match (F8): a lapos BANKn a saját TXBANKn textúrájának színét kapja */
+            skinbank = mat_bank(mn); snprintf(skinmn, sizeof skinmn, "TXBANK%d", skinbank); mn = skinmn; skinflat = 1;
+        }
+        int textured = ((skinflat || (mn[0] == 'T' && mn[1] == 'X' && m->uvs)) && tex && (g_draw_mode & DM_TEX));
         Shade sh = shade_of(mn, textured);
+        if (skinflat) { float sc = g_cfg.bankscale / 100.0f; sh.ka *= sc; sh.kd *= sc; }   /* a nagy lapos bőrlap közvetlenül kapja a fényt: visszavett fényezés, hogy ne villogjon (Siren háta) */
         if (sh.kind == SH_RAMP || sh.kind == SH_FLAT) textured = 0;
         int want_gl = sh.kind == SH_GL;
         if (want_gl != gl_on) { if (want_gl) glEnable(GL_LIGHTING); else glDisable(GL_LIGHTING); gl_on = want_gl; }
         hl_set(textured && sh.kind == SH_TEXLIT, tex);
         if (textured) {
             glEnable(GL_TEXTURE_2D);
-            glBindTexture(GL_TEXTURE_2D, tex);
+            glBindTexture(GL_TEXTURE_2D, (skinflat && g_cfg.banktex && g_skin_gen[skinbank] && tile != 14 && skinbank == g_skin_neck) ? g_skin_gen[skinbank] : tex);   /* a koponyán (14: haj) nincs generált textúra */
             glColor3f(1, 1, 1);
         } else {
             glDisable(GL_TEXTURE_2D);
@@ -617,7 +893,13 @@ static void draw_model(const Model *m, GLuint tex, int tile)
             int vi = f->v[k];
             if (want_gl && smooth && (g_draw_mode & DM_SMOOTH)) glNormal3fv(vn[vi]);
             if (vsm) shade_color(&sh, shade_l(&sh, nm, vn[vi]));
-            if (textured) {
+            if (textured && skinflat && g_cfg.banktex && g_skin_gen[skinbank] && tile != 14 && skinbank == g_skin_neck) {   /* generált bőrtextúra: a lap normálisa szerinti sík vetítés */
+                const Vec3 *q = &m->verts[vi];
+                float ax = fabsf(n[0]), ay = fabsf(n[1]), az = fabsf(n[2]);
+                float uu = ax >= ay && ax >= az ? q->y : (ay >= az ? q->x : q->x), vv = ax >= ay && ax >= az ? q->z : (ay >= az ? q->z : q->y);
+                glTexCoord2f(uu * 9.0f, vv * 9.0f);
+            } else if (textured && skinflat) glTexCoord2f(g_skin_uv[skinbank][tile & 15][0], g_skin_uv[skinbank][tile & 15][1]);
+            else if (textured) {
                 float u = m->uvs[vi].u, v = m->uvs[vi].v;
                 if (!(u >= in)) u = in;          /* also catches NaN / garbage values */
                 if (!(v >= in)) v = in;
@@ -677,6 +959,131 @@ static Pose game_pose(int i)
     return p;
 }
 
+/* bank_match gyorsítótár: a lapos bankok texelje, a bőr bankja és a generált bőrtextúrák (gen_tex) */
+static void fighter_skin_prepare(Fighter *mf, int nb, const Rgb *pal)
+{
+    int txhave = 0;                           /* mely bankokhoz van textúrázott anyag */
+    for (int b = 0; b < nb; b++) {
+        const Model *pm = &mf->parts[b];
+        for (int k = 0; k < pm->nmats; k++) {
+            const char *mn = pm->mats[k]; int n = mat_bank(mn);
+            if (mn[0] == 'T' && mn[1] == 'X' && mn[2] == 'B' && n >= 1 && n <= 8) txhave |= 1 << n;
+        }
+    }
+    /* hatókör: a kezek lapos bankja (a jó előző változat is ezt illesztette) + a mellkas (Thorax, 15) lapos bankjai (Kiko háta BANK3) */
+    int allow = 0, hc[9] = { 0 }, hb = 0;
+    for (int pb = 2; pb <= 10; pb += 8) {
+        if (pb >= nb) continue;
+        const Model *pm = &mf->parts[pb];
+        for (int i = 0; i < pm->nfaces; i++) {
+            int mi = pm->faces[i].mat;
+            if (mi < 1 || mi > pm->nmats) continue;
+            const char *mn = pm->mats[mi - 1]; int n = mat_bank(mn);
+            if (!strncmp(mn, "BANK", 4) && n >= 1 && n <= 8) hc[n]++;
+        }
+    }
+    for (int n = 1; n <= 8; n++) if (hc[n] > hc[hb]) hb = n;
+    if (hb) allow |= 1 << hb;
+    if (15 < nb) {
+        const Model *pm = &mf->parts[15];
+        for (int i = 0; i < pm->nfaces; i++) {
+            int mi = pm->faces[i].mat;
+            if (mi < 1 || mi > pm->nmats) continue;
+            const char *mn = pm->mats[mi - 1]; int n = mat_bank(mn);
+            if (!strncmp(mn, "BANK", 4) && n >= 1 && n <= 8) allow |= 1 << n;
+        }
+    }
+    txhave &= allow;
+    {   /* a bőr bankja a nyak (6) anyaga: a legtöbb lapot adó bank (textúrázott vagy lapos) */
+        int nc[9] = { 0 }, nbk = 0;
+        if (6 < nb) {
+            const Model *pm = &mf->parts[6];
+            for (int i = 0; i < pm->nfaces; i++) {
+                int mi = pm->faces[i].mat;
+                if (mi < 1 || mi > pm->nmats) continue;
+                int n = mat_bank(pm->mats[mi - 1]);
+                if (n >= 1 && n <= 8) nc[n]++;
+            }
+            for (int n = 1; n <= 8; n++) if (nc[n] > nc[nbk]) nbk = n;
+        }
+        mf->neck_bank = nbk;
+    }
+    mf->skin_mask = 0;
+    for (int n = 1; n <= 8; n++) {
+        if (!(txhave & (1 << n))) continue;
+        int base = g_bank0 + 16 * (n - 1);
+        /* t = -1: az egész lap; különben a rész saját 64x64-es csempéje (a szomszédos textúrázott résszel egyezik) */
+        float gu = 0, gv = 0; int gok = 0;
+        for (int t = -1; t < 16; t++) {
+            int x0 = t < 0 ? 0 : (t % 4) * 64, y0 = t < 0 ? 0 : (t / 4) * 64, w = t < 0 ? 256 : 64;
+            int hist[16] = { 0 }, mode = -1;
+            for (int y = y0; y < y0 + w; y++) for (int x = x0; x < x0 + w; x++) { int d = mf->px[y * 256 + x] - base; if (d >= 0 && d < 16) hist[d]++; }
+            for (int d = 0; d < 16; d++) if (hist[d] && (mode < 0 || hist[d] > hist[mode])) mode = d;
+            int bx = -1, by = -1;
+            if (mode >= 0) for (int y = y0 + 1; y < y0 + w - 1 && bx < 0; y++) for (int x = x0 + 1; x < x0 + w - 1; x++) {   /* egyszínű 3x3-as hely */
+                int ok = 1;
+                for (int dy = -1; dy <= 1 && ok; dy++) for (int dx = -1; dx <= 1; dx++) if (mf->px[(y + dy) * 256 + x + dx] != base + mode) { ok = 0; break; }
+                if (ok) { bx = x; by = y; break; }
+            }
+            if (t < 0) { gok = bx >= 0; gu = (bx + 0.5f) / 256.0f; gv = (by + 0.5f) / 256.0f; mf->skin_mode[n] = mode; }
+            else if (bx >= 0) { mf->skin_uv[n][t][0] = (bx + 0.5f) / 256.0f; mf->skin_uv[n][t][1] = (by + 0.5f) / 256.0f; }
+            else { mf->skin_uv[n][t][0] = gu; mf->skin_uv[n][t][1] = gv; }
+        }
+        if (gok) mf->skin_mask |= 1 << n;
+        if (gok && n == mf->neck_bank) { mf->gen_tex[n] = gen_skin_tex(mf->texname, base, mf->skin_mode[n], n, pal); }
+    }
+    mf->skin_ok = 1;
+}
+
+/* tex_dump: induláskor az összes textúra kimentése (háttér, padló, minden harcos mindkét ruhája és a generált bőrtextúrák).
+ * A harcos lapja a saját otthoni arénája palettájával (az n. harcos az n. arénában lakik), ha az nincs, az első arénáéval. */
+static void dump_all_textures(void)
+{
+    static Rgb pals[16][256];
+    static Fighter tmp;
+    int have[16] = { 0 }, first = -1, nfiles = 0;
+    g_tex_noreplace = 1;
+    for (int id = 0; id < 16; id++) {
+        size_t sz, usz, np;
+        const uint8_t *d = getf("fight/bgrounds/pic%x.cmp", id, &sz);
+        uint8_t *bg = d ? cmp_decode(d, sz, &usz) : NULL;
+        if (!bg || !dos_pic_split(bg, usz, pals[id], NULL)) { free(bg); continue; }
+        have[id] = 1; if (first < 0) first = id;
+        const uint8_t *px = dos_pic_split(bg, usz, NULL, &np);
+        char nm[64]; snprintf(nm, sizeof nm, "fight/bgrounds/pic%x.cmp", id);
+        GLuint t = tex_indexed(nm, px, 640, (int)(np / 640), pals[id]); glDeleteTextures(1, &t); nfiles++;
+        free(bg);
+        const char *fl[2] = { "fight/floors/floor_m%x.cmp", "fight/floors/floor_h%x.cmp" };
+        for (int k = 0; k < 2; k++)
+            if (getf(fl[k], id, NULL)) { t = load_cmp_tex(fl[k], id, 256, pals[id]); glDeleteTextures(1, &t); nfiles++; }
+    }
+    if (first < 0) { g_tex_noreplace = 0; return; }
+    for (int id = 1; id < 16; id++)
+        for (int alt = 0; alt < 2; alt++) {
+            const char *cf = alt ? "fight/fighters/f%db.cmp" : "fight/fighters/f%d.cmp";
+            size_t sz, usz;
+            const uint8_t *d = getf(cf, id, &sz);
+            if (!d) continue;
+            const Rgb *pal = pals[id < 16 && have[id] ? id : first];
+            memset(&tmp, 0, sizeof tmp);
+            snprintf(tmp.texname, sizeof tmp.texname, "f%d%s", id, alt ? "b" : "");
+            tmp.px = cmp_decode(d, sz, &usz);
+            const uint8_t *md = getf(alt ? "fight/fighters/fm%db.dat" : "fight/fighters/fm%d.dat", id, &sz);
+            if (!md) md = getf("fight/fighters/fm%d.dat", id, &sz);
+            if (!md) md = getf("fight/fighters/f%d.dat", id, &sz);
+            if (md && tmp.px && usz >= 65536) {
+                tmp.nparts = model_load_all(md, sz, tmp.parts, MAX_PARTS);
+                tmp.tex = load_fighter_sheet(&tmp, id, alt, pal); nfiles++;
+                fighter_skin_prepare(&tmp, tmp.nparts < ANI_MAX_BONES ? tmp.nparts : ANI_MAX_BONES, pal);
+                for (int n = 0; n < 9; n++) nfiles += tmp.gen_tex[n] != 0;
+            }
+            if (!tmp.tex) { tmp.tex = load_fighter_sheet(&tmp, id, alt, pal); nfiles++; }
+            fighter_free(&tmp);
+        }
+    g_tex_noreplace = 0;
+    printf("textures exported: %d (%stextures_dump)\n", nfiles, g_pac_dir);
+}
+
 static void draw_fighter(const Fighter *f, Pose p)
 {
     if (!f->nparts || !p.fr) return;
@@ -686,6 +1093,28 @@ static void draw_fighter(const Fighter *f, Pose p)
     glTranslatef((float)p.fr->root[0] * ANI_UNIT, 0, (float)p.fr->root[1] * ANI_UNIT);
     if (p.flash) { GLfloat e[4] = { 0.5f, 0.1f, 0.05f, 1 }; glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, e); }
     int nb = f->nparts < ANI_MAX_BONES ? f->nparts : ANI_MAX_BONES;
+    if (getenv("FX_MATTRACE")) {                  /* teszt: részenként az anyagok lapszáma */
+        static int told;
+        if (!told) {
+            told = 1;
+            for (int b = 0; b < nb; b++) {
+                const Model *pm = &f->parts[b]; int c[64] = { 0 };
+                for (int i = 0; i < pm->nfaces; i++) { int mi = pm->faces[i].mat; if (mi >= 1 && mi <= pm->nmats && mi <= 63) c[mi]++; }
+                printf("part %d:", b);
+                for (int k = 1; k <= pm->nmats && k <= 63; k++) printf(" %s=%d", pm->mats[k - 1], c[k]);
+                printf("\n");
+            }
+        }
+    }
+    g_skin_mask = 0;
+    if (g_dos && g_cfg.bankmatch && f->px) {          /* bank_match: minden lapos BANKn a saját TXBANKn textúrájának színét kapja */
+        Fighter *mf = (Fighter *)f;                   /* gyorsítótár: a texelek a harcoshoz tartoznak */
+        if (!mf->skin_ok) fighter_skin_prepare(mf, nb, g_cur_pal);
+        g_skin_mask = mf->skin_mask;
+        memcpy(g_skin_uv, mf->skin_uv, sizeof g_skin_uv);
+        memcpy(g_skin_gen, mf->gen_tex, sizeof g_skin_gen);
+        g_skin_neck = mf->neck_bank;
+    }
     for (int b = 0; b < nb; b++) {
         float m[4][3];
         if (b == 14 && p.head != 0) ani_bone_matrix_x(p.fr, b, m, p.head * 0.01745329f);   /* a koponya (DOS fejkövetés) */
@@ -695,6 +1124,7 @@ static void draw_fighter(const Fighter *f, Pose p)
         draw_model(&f->parts[b], f->tex, b);
         glPopMatrix();
     }
+    g_skin_mask = 0; memset(g_skin_gen, 0, sizeof g_skin_gen);
     if (p.flash) { GLfloat e[4] = { 0, 0, 0, 1 }; glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, e); }
     glPopMatrix();
 }
@@ -1110,7 +1540,6 @@ static void update_title(SDL_Window *win)
     SDL_SetWindowTitle(win, t);
 }
 
-static char g_pac_dir[1024];
 
 static void remember_pac_dir(const char *path)
 {
@@ -1410,6 +1839,11 @@ static void cfg_load(void)
         else if (!strcmp(k, "model_detail1") || !strcmp(k, "model_detail2")) g_cfg.lod[k[12] - '1'] = v != 0;
         else if (!strcmp(k, "wide_screen")) g_cfg.wide = v != 0;
         else if (!strcmp(k, "wide_fill")) g_cfg.widefill = v != 0;
+        else if (!strcmp(k, "bank_match")) g_cfg.bankmatch = v != 0;
+        else if (!strcmp(k, "bank_tex")) g_cfg.banktex = v != 0;
+        else if (!strcmp(k, "tex_dump")) g_cfg.texdump = v != 0;
+        else if (!strcmp(k, "tex_hd")) g_cfg.texhd = v != 0;
+        else if (!strcmp(k, "bank_scale")) g_cfg.bankscale = v < 20 ? 20 : v > 150 ? 150 : v;
         else if (!strcmp(k, "pause_key")) g_pause_key = v;
         else if (!strcmp(k, "ring_guard")) g_cfg.ring_guard = v != 0;
         else if (!strcmp(k, "quick_continue")) g_cfg.quick_cont = v != 0;
@@ -1439,7 +1873,7 @@ static void cfg_save(void)
     fprintf(f, "quick_continue=%d\n", g_cfg.quick_cont);
     fprintf(f, "challenger=%d\n", g_cfg.challenger);
     fprintf(f, "pause_key=%d\n", g_pause_key);
-    fprintf(f, "autosave_stats=%d\nmodel_detail1=%d\nmodel_detail2=%d\nwide_screen=%d\nwide_fill=%d\n", g_cfg.autosave, g_cfg.lod[0], g_cfg.lod[1], g_cfg.wide, g_cfg.widefill);
+    fprintf(f, "autosave_stats=%d\nmodel_detail1=%d\nmodel_detail2=%d\nwide_screen=%d\nwide_fill=%d\nbank_match=%d\nbank_scale=%d\nbank_tex=%d\ntex_dump=%d\ntex_hd=%d\n", g_cfg.autosave, g_cfg.lod[0], g_cfg.lod[1], g_cfg.wide, g_cfg.widefill, g_cfg.bankmatch, g_cfg.bankscale, g_cfg.banktex, g_cfg.texdump, g_cfg.texhd);
     for (int i = 0; i < 12; i++) fprintf(f, "key%d=%d\n", i + 1, g_keys[i]);
     fclose(f);
 }
@@ -2354,7 +2788,7 @@ static void dos_fe_config(DosFeCfg *c, int op)
         g_cfg.round_secs = 60; g_cfg.rounds = 5; g_cfg.difficulty = 4; g_cfg.speed = 1; g_cfg.autosave = 0;
         g_cfg.sfx = idx_to_vol(6); g_cfg.music = idx_to_vol(7);
         for (int i = 0; i < 4; i++) g_cfg.det[i] = 1;
-        g_cfg.det[4] = 1; g_cfg.det[5] = 2; g_cfg.lod[0] = g_cfg.lod[1] = 1; g_cfg.wide = 0; g_cfg.widefill = 1;
+        g_cfg.det[4] = 1; g_cfg.det[5] = 2; g_cfg.lod[0] = g_cfg.lod[1] = 1; g_cfg.wide = 0; g_cfg.widefill = 1; g_cfg.bankmatch = 1; g_cfg.bankscale = 100; g_cfg.banktex = 1; g_cfg.texdump = 0; g_cfg.texhd = 1;
         { static const uint8_t DK[12] = { 0x2e, 0x2d, 0x1e, 0x2c, 0x2f, 0x10, 0x31, 0x32, 0x26, 0x33, 0x30, 0x19 };
           memcpy(g_keys, DK, sizeof DK); g_pause_key = 0x58; keys_apply(); }
         cfg_apply();
@@ -3270,6 +3704,7 @@ int main(int argc, char **argv)
         video_dirs_init();
     } else if (getenv("FX_PREFDIR")) cfg_load();   /* tests: screenshots with a given options.cfg */
     srand(shot ? 1234u : (unsigned)SDL_GetTicks() ^ 0x5eed);
+    if (g_dos && tex_dump_on()) dump_all_textures();   /* tex_dump: induláskor minden textúra kimentése */
 
     if (g_debug_fight || (shot && screen < 0)) {
         if (p1 < 0) p1 = next_fighter(0, 1);
@@ -3405,6 +3840,8 @@ int main(int argc, char **argv)
                     g_cfg.fullscreen = !g_cfg.fullscreen; cfg_apply(); cfg_save();
                 }
                 else if (g_state == ST_FE3D) { }
+                else if (g_dos && k == SDLK_F9) { g_cfg.banktex ^= 1; cfg_save(); }   /* a lapos bőr generált bőrtextúrával / egyszínű texellel */
+                else if (g_dos && k == SDLK_F8) { g_cfg.bankmatch ^= 1; cfg_save(); }   /* lapos színek: eredeti (sötét) / a textúra fényével */
                 else if (g_dos && k == SDLK_F7) { g_cfg.widefill ^= 1; cfg_save(); }   /* WIDE: sávok / teljes ablak (port-kapcsoló) */
                 else if (k == SDLK_ESCAPE) {             /* the fight ends: back to the menus (no menus: quit) */
                     if (g_dos_fe && g_dcont.on) dcont_finish(0);    /* a folytatás alatt: nincs folytatás */

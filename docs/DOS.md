@@ -158,6 +158,44 @@ A nem használt képekhez (DRAW, SUDDEATH, CONTINUE) a megfelelő játékmenet-�
 - Teszt: `FX_KO=1 FX_LIETRACE=1 fxfighter --demo --arena 1 --p1 1 --p2 2 --ticks -200 --screenshot x.ppm` részenként kiírja a legalacsonyabb
   csúcs magasságát a legyőzött harcosnál (`FX_KO`: a kép a KO után, nem csak kieséskor készül).
 
+## Lapos színek a textúra bőrszínéhez (port-kapcsoló)
+- GitHub #2 („Strange textures”): Jake háta (Thorax) és két keze `BANK3` anyagú, vagyis lapos szín, nem textúra. A DOS-os anyagtábla
+  (`0x14eee`) szerint a `BANK` fényezése ka 0,05 / kd 0,3 / ks 0,99, a `TXBANK`-é ka 0,45 / kd 0,35 / ks 0: a lapos rész a palettabank
+  (32–47) sötétebb, vörösebb végéről kap színt, míg a textúra bőre főleg a 40-es index. A textúrázott bőr és a lapos rész színe ezért eltért.
+- Kapcsoló (`bank_match`, harc közben F8, a launcherben is; alapból be): a kezek lapos `BANKn` anyaga és a mellkas (Thorax) lapos bankjai, ha a
+  harcosnak van `TXBANKn` textúrázott anyaga (a többi lapos rész, pl. a Ashraf-mellény vagy a haj, az eredeti marad), a textúralap egy színhelyes texelét kapja (a bank leggyakoribb indexe a rész saját 64×64-es csempéjén, egyszínű 3×3-as
+  helyen) és a textúrázott anyag fényezésével rajzolódik. Így a lapos hát, kéz és haj a saját bankja textúrájának színe, és nem fényes
+  (a lapos `BANK` fényezésének ks 0,99 csillanása szűnik meg). Fontos: a bankok harcosonként mások (Kikónál a hát `BANK3` = bőr, a kéz és a haj
+  `BANK6` = ruha), ezért bankonként kell párosítani, nem egy „bőr” bankot választani. A fényezés (ka, kd) szorzója `bank_scale`
+  (százalék, alap 100; a launcherben nincs). Kikapcsolva az eredeti lapos szín. Az eredeti DOS-os színnel élőben nem vetettük össze.
+- Generált bőrtextúra (`bank_tex`, harc közben F9; alapból be): a lapos bőr-lapok egyetlen texel helyett egy 64×64-es, ismétlődő, generált
+  textúrát kapnak (`gen_skin_tex`): a bank leggyakoribb indexe körül ±2 index, lassú nagy foltok (izom-árnyalat) és finom szemcse; a
+  textúrakoordináta a lap normálisa szerinti sík vetítés a modell koordinátáiból (a lapos lapok saját UV-je nem használható). Kikapcsolva
+  (F9, vagy a launcher „Generated skin texture” jelölőnégyzete) az egyszínű texel marad. A generált textúra csak a harcos bőrére kerül (a bank = a nyak anyaga): a kesztyűre (Kiko keze) és a koponyára (14: haj) nem, ott az egyszínű texel marad.
+- Teszt: `FX_MATTRACE=1` részenként kiírja az anyagok lapszámát.
+
+## Textúrák kimentése és cseréje (HD csomag, port-bővítés)
+- Export (`tex_dump`, alapból ki; a launcherben „Export textures”, vagy `FX_TEXDUMP=1`): a program induláskor az összes textúrát
+  palettával kiszínezett, 32 bites TGA-ként a játék gyökerében lévő `textures_dump\` mappába menti (`dump_all_textures`; most 51 fájl).
+  A fájlnév a `.cmp` neve `.tga`-val: `f4.tga` (Jake), `f4b.tga` (a második ruha), `floor_h3.tga` / `floor_m3.tga` (padló), `pic3.tga`
+  (640 széles háttér). Mellettük a port saját, generált bőrtextúrái (`bank_tex`): `f4_skin3.tga` = Jake bőre (a 3. palettabank), 64×64.
+  A harcos lapja a saját otthoni arénájának palettájával készül (az n. harcos az n. arénában lakik). A már meglévő fájlt nem írja felül,
+  így a módosított fájlokat érdemes a `textures\` mappába másolni, és ott szerkeszteni.
+- Csere (`tex_hd`, alapból be; launcher: „Use replacement textures”): ha a játék gyökerében van `textures\<név>.tga`, a program azt tölti be
+  az eredeti helyett, bármilyen felbontásban (pl. 1024×1024 a 256×256 helyett; a nem kettőhatvány méretet átméretezi). Elfogadott formátum:
+  24/32 bites TGA, tömörítetlen vagy RLE, alulról vagy felülről kezdve. A nagy lapok mipmapet kapnak. A csempék elrendezése (4×4 darab 64×64-es
+  rész a 256-os lapon) arányosan ugyanaz kell maradjon, mert a modellek UV-je ehhez van szabva.
+- Figyelem: a harcosok textúrája az aréna palettáját használja, így az eredetiben arénánként kicsit más az árnyalatuk (átlagosan ~8/255
+  eltérés). A cseretextúra színei rögzítettek, ezt az árnyalást nem kapják meg. Az export az első betöltött aréna palettájával készül.
+- A lapos bőrszín-igazítás (`bank_match`) a cseretextúrából veszi a színt (normalizált UV). A generált bőrtextúra (`bank_tex`) az eredeti
+  palettás lapból készül, de ez is cserélhető: `textures4_skin3.tga` (bármilyen méretben, ismétlődő mintaként rajzolódik a hátra, nyakra, kézre).
+- Bőr a textúralapba (`tex_hd` be): a harcos lapjának azon csempéi, amelyeket egyetlen textúrázott rész sem használ, és egyszínűek
+  (a lapos BANK-részek: kéz, nyak; Jake-nél a 2-es és a 10-es), a nyak bankjának generált bőrmintáját kapják (`paint_fighter_sheet`).
+  Így a kimentett lapon már ott a bőr, és egy HD-csomag készítője a lapon szerkeszthet.
+- Két változat mentődik: `textures_dump\orig\f4.tga` az eredeti, `textures_dump\f4.tga` a bőrös lap. A `tex_hd` kapcsoló dönti el,
+  melyik töltődik be: be = a bőrös (vagy a `textures\` csere), ki = az eredeti lap.
+- Kód: `tex_indexed`, `tga_write`, `tga_read`, `upload_rgba`, `dump_all_textures`, `fighter_skin_prepare` a `main.c`-ben.
+
 ## Zene (kész a harci részre)
 - A CD-lejátszás MSCDEX-en át (int 2Fh, `0x1510`): `0x33690(meghajtó, sáv)` indít, `0x3378c` újraindítja, ha véget ért
   (automatikus ismétlés; a `-r` kapcsoló kikapcsolja), `0x338ee` leállít; a közös belépő `0x3389b(sáv)`:

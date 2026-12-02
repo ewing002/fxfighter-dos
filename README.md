@@ -26,6 +26,17 @@ Settings are saved in `%APPDATA%\FXFighter\DOS\options.cfg`. Hiscores and statis
 A launcher, `fxfighter-dos-launcher.exe`, edits these settings with normal controls, saves them and starts the game.
 It starts the game by itself after 10 seconds unless you press a key or move the mouse; the delay can be changed or turned off.
 
+## Texture export and HD replacement
+
+- **Export:** turn on "Export textures" in the launcher (or set `tex_dump=1`, or `FX_TEXDUMP=1`). At start-up all fighter, floor and
+  background textures are saved as 32-bit TGA files in a `textures_dump\` folder in the game folder (`f4.tga`, `floor_h3.tga`,
+  `pic3.tga`, ...), together with the port's generated skin textures (`f4_skin3.tga`). Existing files are not overwritten.
+- **Replacement:** put a TGA with the same name in a `textures\` folder in the game folder. It is loaded instead of the original, at any
+  resolution (for example 1024×1024 instead of 256×256). 24/32-bit TGA, uncompressed or RLE. Keep the layout of the original sheet.
+  "Skin in sheet + replacements" in the launcher (`tex_hd`) turns this on or off. When it is on, the empty single-colour tiles
+  of the sheet get the generated skin, and the original sheet is saved as well in `textures_dump\orig\`.
+- The original fighter textures take a slight tint from each arena's palette; a replacement texture keeps its own colours.
+
 ## Controls
 
 The keys can be changed in the options menu (CONTROLS → REDEFINE KEYS). Esc leaves a fight.
