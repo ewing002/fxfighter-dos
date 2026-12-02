@@ -1,0 +1,53 @@
+name: Build
+
+# Builds the DOS port and its launcher on Windows (MSYS2 MinGW64).
+# The repository has no game data, so this only checks that everything compiles.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-SDL2
+            mingw-w64-x86_64-libvorbis
+            mingw-w64-x86_64-libogg
+
+      - name: Build the game
+        run: |
+          mkdir -p build-win
+          gcc -O2 -std=c11 -Wall -Wno-unused-function -Dmain=SDL_main -I/mingw64/include/SDL2 \
+            src/main.c src/assets.c src/fight.c src/audio.c src/ui.c src/fe3d.c src/fe3d_gl.c src/fe3d_vm.c \
+            src/video.c src/sprfx.c src/dosfe.c src/wdstack.c \
+            -L/mingw64/lib -lmingw32 -lSDL2main -lSDL2 -Wl,-Bstatic -lvorbisfile -lvorbis -logg -Wl,-Bdynamic \
+            -lopengl32 -mwindows -o build-win/fxfighter.exe
+
+      - name: Build the launcher
+        run: |
+          windres -i launcher/dos_launcher.rc -o build-win/launcher_res.o
+          gcc -O2 -Wall -municode -mwindows launcher/dos_launcher.c build-win/launcher_res.o \
+            -o build-win/fxfighter-dos-launcher.exe -lcomctl32 -lshell32 -lole32 -luuid
+
+      - name: Build the simulator
+        run: gcc -O2 -Isrc tests/fightsim.c src/fight.c src/assets.c -lm -o build-win/fs.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fxfighter-dos-windows
+          path: |
+            build-win/fxfighter.exe
+            build-win/fxfighter-dos-launcher.exe
