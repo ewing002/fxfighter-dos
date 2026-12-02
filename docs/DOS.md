@@ -158,6 +158,20 @@ A nem használt képekhez (DRAW, SUDDEATH, CONTINUE) a megfelelő játékmenet-�
 - Teszt: `FX_KO=1 FX_LIETRACE=1 fxfighter --demo --arena 1 --p1 1 --p2 2 --ticks -200 --screenshot x.ppm` részenként kiírja a legalacsonyabb
   csúcs magasságát a legyőzött harcosnál (`FX_KO`: a kép a KO után, nem csak kieséskor készül).
 
+## A póz 2 képkockával a számláló előtt jár (kész; GitHub #1)
+- Hiba: Jake hátra + rúgása (RETREAT → `ROUND HOUSE KICK`, 130) nem talált. A találatvizsgálat a 22. képkockán fut, a láb viszont a klip
+  24–25. képkockáján megy át az ellenfél fején; a 22.-en még 0,45-tel oldalt van.
+- Ok: a DOS-os kód a klip képkockáit eltolva címzi. A betöltő (`0x16c52`, `0x16d3a`: `INC EAX`) a klip kezdetének `első + 1`-et tárol, a
+  mozdulatindítás (`0x25c1e`, `0x263f8`: `INC EDX`) erre még 1-et ad, a póz (`0x2eb1e`) pedig `kezdet + számláló`. A mutatott póz tehát a klip
+  `számláló + 2`. képkockája. A felső korlát (`vég − kezdet`) miatt a számláló `képkockák − 3`-ig megy, és a mozdulat ott ér véget (`0x12917`).
+- Port: `Player.fbias` (DOS 2, Turbo 0); a `player_frame` ezzel olvas, a `check_end` és a tick végi korlát ezzel számol. Minden póz-olvasás a
+  `player_frame`-en át megy (találat, talaj, kiesés, rajzolás), így mind együtt tolódik.
+- Hatás: minden DOS-os mozdulat találata a szerzői szándék szerinti pózban dől el. Jake sima rúgása (`KICK`, 11. képkocka) eddig épp csak a
+  gyomrot érte (HIT STOMACH), most a fejet (HIT HEAD LEFT), ahogy az animáció mutatja; a ROUND HOUSE KICK fejen talál (HIT HEAD RIGHT).
+- Teszt: `FORCE_SEQ="61:01:70,170:02:30,173:20:3" V=1 FX_TRACE=1 ./build-win/fs.exe <játék> 4 2 300 7` (előre fut, majd hátra + rúgás).
+  A szimulátor DOS-os adatokon mostantól a DOS-os szabályokkal fut (`f.dos`; `DOS=0` kikapcsolja). `JOINT=<rész>` tickenként kiírja az
+  1. játékos testrészének helyét, `FX_BOXTRACE=1` a találatvizsgálat dobozait.
+
 ## Lapos színek a textúra bőrszínéhez (port-kapcsoló)
 - GitHub #2 („Strange textures”): Jake háta (Thorax) és két keze `BANK3` anyagú, vagyis lapos szín, nem textúra. A DOS-os anyagtábla
   (`0x14eee`) szerint a `BANK` fényezése ka 0,05 / kd 0,3 / ks 0,99, a `TXBANK`-é ka 0,45 / kd 0,35 / ks 0: a lapos rész a palettabank

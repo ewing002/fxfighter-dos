@@ -1528,7 +1528,11 @@ static void render(int w, int h)
 static void update_title(SDL_Window *win)
 {
     char t[256];
-    if (g_game) {
+    static int dbg = -1;                           /* a részletes (hibakereső) fejléc: FX_TITLE=1 */
+    if (dbg < 0) dbg = getenv("FX_TITLE") != NULL;
+    if (!dbg) {
+        snprintf(t, sizeof t, "%s (open port)", g_dos ? "FX Fighter" : "FX Fighter Turbo");
+    } else if (g_game) {
         snprintf(t, sizeof t, "%s (open port) | arena %X | P1 f%d%s %3d HP [%s]  vs  P2 f%d%s %3d HP [%s]",
                  g_dos ? "FX Fighter" : "FX Fighter Turbo", g_arena.id, g_f[0].id, g_fight.p[0].cpu ? " CPU" : "", g_fight.p[0].health, player_move_name(&g_fight.p[0]),
                  g_f[1].id, g_fight.p[1].cpu ? " CPU" : "", g_fight.p[1].health, player_move_name(&g_fight.p[1]));

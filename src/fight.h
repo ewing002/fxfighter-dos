@@ -84,6 +84,8 @@ typedef struct {
     const FighterInfo *fi;
     /* dynamic */
     int    move, sp, frame;
+    int    fbias;          /* a klip képkockája = frame + fbias. DOS: 2 (a betöltő 0x16d3a és a mozdulatindítás 0x263f8 is +1-et ad
+                            * a klip kezdetéhez), Turbo: 0 */
     const AniSet *aset; int clip;
     int    owner;          /* player whose table is executed */
     float  s;              /* position along the fight line */

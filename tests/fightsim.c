@@ -43,6 +43,7 @@ int main(int argc, char **argv)
     d = getf("fight/fighters/fi%d.cmp", arena, &sz); fighter_info_load(&afi, d, sz);
     fight_set_arena(&f, &afi);
     f.ringouts = 1;
+    f.dos = getenv("DOS") ? atoi(getenv("DOS")) : !pac_get(&pac, "fight/boutgfx/material.mat", NULL);   /* DOS-os adatok: DOS-os szabályok */
     f.ring_guard = getenv("RING_GUARD") != NULL;               /* port option: no stepping out */
     f.input_buffer = getenv("IBUF") ? atoi(getenv("IBUF")) : 0; /* port option: input buffer ticks */
     f.ai_level = getenv("AI") ? atoi(getenv("AI")) : 4;      /* CPU difficulty 0..7 */
@@ -63,6 +64,11 @@ int main(int argc, char **argv)
         }
         fight_tick(&f);
         if (getenv("FORCE_IN") && t > 55 && t < 130) printf("%d %-22s mode %d jt %.2f z %.2f s %.2f vel %.2f\n", t, player_move_name(&f.p[0]), f.p[0].mode, f.p[0].jt, f.p[0].z, f.p[0].s, f.p[0].vel);
+        if (getenv("JOINT")) {              /* teszt: az 1. játékos egy testrészének helye tickenként */
+            float q[3], v[3]; int j = atoi(getenv("JOINT"));
+            fight_joint(&f, 0, j, q); fight_joint(&f, 1, 14, v);
+            printf("J %d %s fr %d joint%d (%.2f,%.2f,%.2f) vhead (%.2f,%.2f,%.2f)\n", t, player_move_name(&f.p[0]), f.p[0].frame, j, q[0], q[1], q[2], v[0], v[1], v[2]);
+        }
         if (getenv("SND")) for (int k = 0; k < f.nsnd; k++) printf("SND %d %d %d\n", t, f.snd[k].bank, f.snd[k].index);
         f.nsnd = 0;
         float r = fabsf(f.ang - 1.5707963f); if (r > maxrot) maxrot = r;

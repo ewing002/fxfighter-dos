@@ -104,7 +104,7 @@ const AniFrame *player_frame(const Player *p)
 {
     const AniClip *c = cur_clip(p);
     if (!c || !c->nframes) return NULL;
-    int f = p->frame;
+    int f = p->frame + p->fbias;                   /* DOS: a póz 2 képkockával a számláló előtt jár (0x2eb1e) */
     if (f < 0) f = 0;
     if (f >= c->nframes) f = c->nframes - 1;
     return &c->frames[f];
@@ -396,6 +396,12 @@ static int hit_test(Fight *f, int i, int damage, int dir)
      * check of a move is merged with a zero box - kept as the original does it. */
     if (a->have_prev_box) { HitBox prev = a->prev_raw; a->prev_raw = box; box_merge(&box, &prev); }
     a->have_prev_box = 1;
+    if (getenv("FX_BOXTRACE")) {                   /* teszt: a támadó doboza és mindkét harcos testrészei a vizsgálat pillanatában */
+        fprintf(stderr, "CHECK P%d %s fr %d limbs %d box x %.2f..%.2f y %.2f..%.2f z %.2f..%.2f\n", i + 1, md->name, a->frame, md->limbs,
+                box.mn[0], box.mx[0], box.mn[1], box.mx[1], box.mn[2], box.mx[2]);
+        for (int q = 0; q < 16; q++) { HitBox t; part_box(f, i, q, &t); fprintf(stderr, "  A%d (%.2f,%.2f,%.2f) r %.2f", q, t.c[0], t.c[1], t.c[2], t.mx[0] - t.c[0]); if (q % 4 == 3) fprintf(stderr, "\n"); }
+        for (int q = 0; q < 16; q++) { HitBox t; part_box(f, i ^ 1, q, &t); fprintf(stderr, "  V%d (%.2f,%.2f,%.2f) r %.2f", q, t.c[0], t.c[1], t.c[2], t.mx[0] - t.c[0]); if (q % 4 == 3) fprintf(stderr, "\n"); }
+    }
     if (f->dos) {                                  /* DOS fdetect.c (0x2990e): a tábla és a testrész-lista az áldozat mozdulatának
                                                     * osztályától (0x16. bájt) és az állapotrekord műveletétől függ; az a testrész talál,
                                                     * amelyikhez a magassága szerint van reakció (különben a következő jön) */
@@ -584,7 +590,7 @@ static int check_end(Fight *f, int i)
         start_move(f, i, t->tgt);
         return 1;
     }
-    if (t->fr <= p->frame || p->frame >= len - 1) {
+    if (t->fr <= p->frame || p->frame >= len - 1 - p->fbias) {
         if (t->cond == 0x0a) p->face = -p->face;
         if (t->op == 0xcb) start_move_t(f, i, t->tgt, p->owner ^ 1);   /* player ^ 3 */
         else start_move(f, i, t->tgt);
@@ -1237,6 +1243,7 @@ void fight_set_arena(Fight *f, const FighterInfo *afi)
 
 void fight_reset(Fight *f)
 {
+    f->p[0].fbias = f->p[1].fbias = f->dos ? 2 : 0;
     f->round_timer = (f->round_secs > 0 ? f->round_secs : 60) * FIGHT_HZ;
     f->clock_acc = 0;
     f->over_timer = 0;
@@ -1294,6 +1301,7 @@ static void combo_tick(Fight *f, int i)
 
 void fight_tick(Fight *f)
 {
+    f->p[0].fbias = f->p[1].fbias = f->dos ? 2 : 0;
     if (f->winner >= 0 || f->round_age < f->start_delay) { f->p[0].in = f->p[1].in = 0; }
 
     {   /* 0x445002: player 2 is checked when he is at least as far from the centre */
@@ -1331,7 +1339,10 @@ void fight_tick(Fight *f)
         Player *p = &f->p[i];
         p->frame++;
         const AniClip *c = cur_clip(p);
-        if (c && p->frame >= c->nframes) p->frame = c->nframes - 1;
+        if (c && p->frame >= c->nframes - p->fbias) {   /* DOS (0x2eb1e): a számláló az utolsó pózig megy: vég - (kezdet + 2) */
+            p->frame = c->nframes - 1 - p->fbias;
+            if (p->frame < 0) p->frame = 0;
+        }
         int fwd = root_fwd(p);
         p->s -= (float)p->face * (float)(fwd - p->last_fwd) * ANI_UNIT;   /* anim forward is local -Y */
         p->last_fwd = fwd;
