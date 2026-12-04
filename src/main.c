@@ -125,8 +125,8 @@ static int  g_bank0_front;                      /* sound bank 0 holds frontend.f
 
 /* ---- options (saved in the user's preferences folder) ---- */
 typedef struct { int fullscreen, vsync, music, sfx, rounds, round_secs, ringouts, rumble, difficulty, hc[2], speed, ring_guard, input_buffer, det[7], quick_cont, challenger,
-                 autosave, lod[2], wide, widefill, bankmatch, bankscale, banktex, texdump, texhd, boss; } Config;    /* DOS: a statisztika mentése, modell-részletesség (DETAIL), SCREEN WIDE */
-static Config g_cfg = { 0, 1, 6, 9, 3, 60, 1, 1, 4, { 3, 3 }, 1, 1, 4, { 1, 1, 1, 1, 2, 2, 1 }, 0, 1, 0, { 1, 1 }, 0, 1, 1, 100, 1, 0, 1, 0 };   /* difficulty: CPU level 0..7 (0x4a587c); hc: handicap
+                 autosave, lod[2], wide, widefill, bankmatch, bankscale, banktex, texdump, texhd, boss, planetsw; } Config;    /* DOS: a statisztika mentése, modell-részletesség (DETAIL), SCREEN WIDE */
+static Config g_cfg = { 0, 1, 6, 9, 3, 60, 1, 1, 4, { 3, 3 }, 1, 1, 4, { 1, 1, 1, 1, 2, 2, 1 }, 0, 1, 0, { 1, 1 }, 0, 1, 1, 100, 1, 0, 1, 0, 0 };   /* difficulty: CPU level 0..7 (0x4a587c); hc: handicap
                                                                  * 0..7 (0x4a5878, shown 1..8; the original's default is 2) */
 /* game speed 1..3 (0x4a5899): PIT ticks per fight frame from 0x4a1cf0 (24850, 19880, 17890),
  * i.e. 48, 60 and 66.7 Hz */
@@ -1559,6 +1559,111 @@ static void render(int w, int h)
     if (g_cont.on) cont_draw(w, h);
 }
 
+/* ---- DOS: a névbeírás 3D jelenete (0x311d8). A 0-s aréna, a győztes harcos (az 1. játékos helyén, s = -1; a 2. a 2,0-s
+ * helyre kerül, de nem látszik), a betűkerék (fonts/letters.dat, 32 modell) és az 5. alapnézet (0x99b5d: forgás 18, szög 78,
+ * távolság 3; 0x2a6fa) a harc kamerájának képletével. A betűk mátrixa (row-vektor): RotZ(90°) · T(2, 0, 0,6) · RotZ(0x3800 −
+ * p · 0x800), a gyökéré RotZ(−állás · 0x800): a k. betű a 90° + 11,25° · (k − állás) szögben, a kiválasztott a +Y oldalon. ---- */
+static Model g_ltr[32];
+static int   g_nltr = -1;
+static Fight g_nfight;
+static int   g_nf_fid = -1;
+
+static void dos_name_scene(const DosFeScene *s, int x, int y, int w, int h)
+{
+    if (g_nltr < 0) {
+        size_t sz; const uint8_t *d = getf("fight/fonts/letters.dat", 0, &sz);
+        g_nltr = d ? model_load_all(d, sz, g_ltr, 32) : 0;
+    }
+    if (g_arena.id != 0 || g_nf_fid != s->fighter || g_f[0].id != s->fighter) {
+        arena_load(&g_arena, 0);
+        g_f[0].id = 0;
+        fighter_load(&g_f[0], s->fighter, g_arena.pal);
+        memset(&g_nfight, 0, sizeof g_nfight);
+        for (int i = 0; i < 2; i++) {
+            g_nfight.p[i].mesh = g_f[0].parts; g_nfight.p[i].nmesh = g_f[0].nparts;
+            fight_init_player(&g_nfight.p[i], &g_f[0].moves, &g_f[0].anim, &g_generic, &g_f[0].fi);
+        }
+        fight_set_arena(&g_nfight, &g_arena.fi);
+        g_nfight.dos = g_dos; g_nfight.round_secs = -1; g_nfight.start_delay = 0;
+        fight_reset(&g_nfight);
+        floor_anim_reset(&g_arena);
+        g_nf_fid = s->fighter;
+    }
+    g_nfight.p[0].in = g_nfight.p[1].in = 0; g_nfight.p[0].cpu = g_nfight.p[1].cpu = 0;
+    fight_tick(&g_nfight);                          /* a harcos áll (álló mozdulat, a saját ritmusában) */
+    g_nfight.nsnd = 0; g_nfight.nfx = 0;
+
+    /* a kamera: az 5. alapnézet, a középpont a két harcos helye (-1 és 2,0) között, a vonal a Y tengely (90 fok) */
+    const float yaw = 18.0f, pitch = 78.0f, dist = 3.0f, line = 90.0f, cx = 0.0f, cy = 0.5f;
+    float pr = pitch / 57.29578f, ang = (line - (yaw - 90.0f)) / 57.29578f;
+    float fx = -sinf(ang), fy = cosf(ang), horiz = sinf(pr) * dist;
+    float eye[3] = { cx - fx * horiz, cy - fy * horiz, cosf(pr) * dist + 0.5f };
+    float elev = (pitch - 4.0f + 13.733f - 90.0f) / 57.29578f;
+    float cdir[3] = { fx * cosf(elev), fy * cosf(elev), sinf(elev) };
+    g_bg_turn = ang * 57.29578f; g_cm_pitch_bg = pitch;
+
+    glViewport(x, y, w, h);
+    glEnable(GL_SCISSOR_TEST); glScissor(x, y, w, h);
+    glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    glEnable(GL_DEPTH_TEST); glDepthMask(GL_TRUE);
+    glMatrixMode(GL_PROJECTION); glLoadIdentity();
+    float aspect = (float)w / (float)(h ? h : 1), zn = 0.05f, th = tanf(cam_fov_v(aspect) * 0.5f / 57.29578f);
+    glFrustum(-zn * th * aspect, zn * th * aspect, -zn * th, zn * th, zn, 160.0f);
+    glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+    draw_background(w, h);
+    gl_look(cdir);
+    glTranslatef(-eye[0], -eye[1], -eye[2]);
+    glEnable(GL_LIGHTING); glEnable(GL_LIGHT0); glEnable(GL_COLOR_MATERIAL); glEnable(GL_NORMALIZE);
+    glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
+    glLightModeli(GL_LIGHT_MODEL_TWO_SIDE, GL_TRUE);
+    {   /* a DOS-os irányfény (0x2d37f), mint a harcban */
+        GLfloat mv[16]; glGetFloatv(GL_MODELVIEW_MATRIX, mv);
+        float lw[3] = { 0.57358f, g_dos_ly * 0.34622f, 0.74235f };
+        float ex = mv[0] * lw[0] + mv[4] * lw[1] + mv[8] * lw[2], ey = mv[1] * lw[0] + mv[5] * lw[1] + mv[9] * lw[2],
+              ez = mv[2] * lw[0] + mv[6] * lw[1] + mv[10] * lw[2], ln = sqrtf(ex * ex + ey * ey + ez * ez);
+        if (ln > 0) { g_light_eye[0] = ex / ln; g_light_eye[1] = ey / ln; g_light_eye[2] = ez / ln; }
+        g_light_s = 1.0f;
+    }
+    g_cur_pal = g_arena.pal;
+    if (!g_arena.detail || !g_cfg.det[6]) {
+        Rgb c = g_arena.pal[0x20];
+        float z = g_arena.detail ? g_arena.fi.fall_depth - 0.05f : 0.0f, e = 400.0f;
+        glDisable(GL_LIGHTING); glColor3ub(c.r, c.g, c.b);
+        glBegin(GL_QUADS); glVertex3f(-e, -e, z); glVertex3f(e, -e, z); glVertex3f(e, e, z); glVertex3f(-e, e, z); glEnd();
+        glEnable(GL_LIGHTING);
+    }
+    g_draw_mode = (g_cfg.det[4] ? DM_TEX : 0) | DM_SMOOTH;
+    g_floor_pass = 1;
+    for (int i = 0; i < g_arena.nparts; i++) {
+        glPushMatrix(); floor_anim_apply(&g_arena, i);
+        draw_model(&g_arena.parts[i], g_arena.floor_tex, i);
+        glPopMatrix();
+    }
+    g_floor_pass = 0;
+    Pose p;
+    memset(&p, 0, sizeof p);
+    p.fr = player_frame(&g_nfight.p[0]);
+    fight_place(&g_nfight, 0, &p.wx, &p.wy, &p.wz, &p.yaw);
+    { float pel[3]; fight_joint(&g_nfight, 0, 7, pel); p.sx = pel[0]; p.sy = pel[1]; }
+    draw_shadow(p);
+    g_draw_mode = (g_cfg.det[0] ? DM_TEX : 0) | (g_cfg.det[1] ? DM_SMOOTH : 0);
+    draw_fighter(&g_f[0], p);
+    g_draw_mode = DM_SMOOTH;                        /* a betűk: lapos FBANK6 / FBANK7 anyagok */
+    for (int k = 0; k < g_nltr; k++) {
+        float r = 2.0f - (k == s->sel ? 0.6f * sinf(3.14159265f * s->pop) : 0.0f);   /* a megerősített betű a gyűrű közepe felé mozdul és visszatér (0x31841: 0x14 kockán át a sugár változik; az iránya közelítés) */
+        glPushMatrix();
+        glRotatef(90.0f + 11.25f * ((float)k - s->cur), 0, 0, 1);
+        glTranslatef(r, 0, 0.6f);
+        glRotatef(90.0f, 0, 0, 1);
+        draw_model(&g_ltr[k], 0, 0);
+        glPopMatrix();
+    }
+    g_draw_mode = DM_TEX;
+    glDisable(GL_LIGHTING);
+    glDisable(GL_DEPTH_TEST);
+}
+
 static void update_title(SDL_Window *win)
 {
     char t[256];
@@ -1883,6 +1988,7 @@ static void cfg_load(void)
         else if (!strcmp(k, "tex_dump")) g_cfg.texdump = v != 0;
         else if (!strcmp(k, "tex_hd")) g_cfg.texhd = v != 0;
         else if (!strcmp(k, "boss_playable")) g_cfg.boss = v != 0;
+        else if (!strcmp(k, "planet_software")) g_cfg.planetsw = v != 0;
         else if (!strcmp(k, "bank_scale")) g_cfg.bankscale = v < 20 ? 20 : v > 150 ? 150 : v;
         else if (!strcmp(k, "pause_key")) g_pause_key = v;
         else if (!strcmp(k, "ring_guard")) g_cfg.ring_guard = v != 0;
@@ -1913,7 +2019,7 @@ static void cfg_save(void)
     fprintf(f, "quick_continue=%d\n", g_cfg.quick_cont);
     fprintf(f, "challenger=%d\n", g_cfg.challenger);
     fprintf(f, "pause_key=%d\n", g_pause_key);
-    fprintf(f, "autosave_stats=%d\nmodel_detail1=%d\nmodel_detail2=%d\nwide_screen=%d\nwide_fill=%d\nbank_match=%d\nbank_scale=%d\nbank_tex=%d\ntex_dump=%d\ntex_hd=%d\nboss_playable=%d\n", g_cfg.autosave, g_cfg.lod[0], g_cfg.lod[1], g_cfg.wide, g_cfg.widefill, g_cfg.bankmatch, g_cfg.bankscale, g_cfg.banktex, g_cfg.texdump, g_cfg.texhd, g_cfg.boss);
+    fprintf(f, "autosave_stats=%d\nmodel_detail1=%d\nmodel_detail2=%d\nwide_screen=%d\nwide_fill=%d\nbank_match=%d\nbank_scale=%d\nbank_tex=%d\ntex_dump=%d\ntex_hd=%d\nboss_playable=%d\nplanet_software=%d\n", g_cfg.autosave, g_cfg.lod[0], g_cfg.lod[1], g_cfg.wide, g_cfg.widefill, g_cfg.bankmatch, g_cfg.bankscale, g_cfg.banktex, g_cfg.texdump, g_cfg.texhd, g_cfg.boss, g_cfg.planetsw);
     for (int i = 0; i < 12; i++) fprintf(f, "key%d=%d\n", i + 1, g_keys[i]);
     fclose(f);
 }
@@ -2114,6 +2220,7 @@ static void camera_step(int snap)
         int c0 = player_move_cam(&g_fight.p[0]), c1 = player_move_cam(&g_fight.p[1]);
         if (c0 || c1) { mc = c0 > c1 ? c0 : c1; who = c0 > c1 ? 0 : 1; }
     }
+    if (g_dcont.on) mc = 0;                 /* DOS folytatás (0x2a77f): a kamera az elején beállított nézet marad, a mozdulatok kamerái nem írják felül */
     if (mc) {
         int k = mc & 0x7f;
         if (g_dos && k != g_cm_preset) {     /* DOS (0x2a9xx): 0x30 fölött a 8-as csoportból véletlen, az index a 70 elemű táblába */
@@ -2128,7 +2235,7 @@ static void camera_step(int snap)
             cam_set_preset(k, (mc & 0x80) || k >= 0x3c ? who : -1, (mc & 0x80) || k >= 0x3c ? 1 : 2);
         }
         g_cm_hold = 0;
-    } else if (g_cm_preset && ++g_cm_hold > FIGHT_HZ) {
+    } else if (g_cm_preset && !g_dcont.on && ++g_cm_hold > FIGHT_HZ) {
         g_cm_preset = 0; cam_set_preset(0, -1, 2);
     }
     /* ring edge (FUN_004221b2): a fighter within 1.8 of the edge and the two closer than 4.0:
@@ -2844,7 +2951,7 @@ static void dos_fe_config(DosFeCfg *c, int op)
         for (int p = 0; p < 2; p++) { c->tex[p] = g_cfg.det[2 * p] != 0; c->shade[p] = g_cfg.det[2 * p + 1] != 0; c->lod[p] = g_cfg.lod[p]; }
         c->floor = g_cfg.det[4]; c->floordet = g_cfg.det[5]; c->wide = g_cfg.wide;
         for (int p = 0; p < 2; p++) for (int j = 0; j < 6; j++) c->key[p][j] = g_keys[6 * p + j];
-        c->pause = g_pause_key; c->boss = g_cfg.boss;
+        c->pause = g_pause_key; c->boss = g_cfg.boss; c->planetsw = g_cfg.planetsw;
         return;
     }
     if (op == DOSFE_CFG_VOLUME) {
@@ -2862,7 +2969,7 @@ static void dos_fe_config(DosFeCfg *c, int op)
     for (int p = 0; p < 2; p++) { g_cfg.det[2 * p] = c->tex[p]; g_cfg.det[2 * p + 1] = c->shade[p]; g_cfg.lod[p] = c->lod[p]; }
     g_cfg.det[4] = c->floor; g_cfg.det[5] = c->floordet; g_cfg.wide = c->wide;
     for (int p = 0; p < 2; p++) for (int j = 0; j < 6; j++) g_keys[6 * p + j] = c->key[p][j];
-    g_pause_key = c->pause; g_cfg.boss = c->boss;
+    g_pause_key = c->pause; g_cfg.boss = c->boss; g_cfg.planetsw = c->planetsw;
     cfg_apply();
     if (op == DOSFE_CFG_SAVE) cfg_save();
 }
@@ -2905,6 +3012,12 @@ static void dcont_start(int loser)
     g_dcont.on = 1; g_dcont.player = loser;
     g_dcont.left = (double)0xfeccca / 1193180.0;
     g_dcont.variant = rand() % 5;
+    /* 0x2a77f: ha a vesztes a 97-es (0x61, RO DEADNESS: ringből kiesett) mozdulatban van, a kamera a 0x41-es (a 0x9a1d7 számláló 0-nál)
+     * vagy a 0x40-es nézet a 0x99c07 táblából; egyébként a kamerabájt 0x80 bitje (0 = automatikus nézet) */
+    if (g_dos && g_fight.p[loser].move == 0x61) {
+        g_cm_who = loser; g_cm_preset = 0x41;
+        cam_set_preset(1000 + 0x41, -1, 2);
+    }
     music_play(0x1d);
     if (getenv("FX_AUTOTEST")) { printf("dos continue: player %d\n", loser + 1); fflush(stdout); }
 }
@@ -2922,9 +3035,15 @@ static void dcont_finish(int yes)
 static void dcont_tick(void)                    /* egy játéklépés (0x982f6 = 1) */
 {
     int v = g_dcont.variant;                    /* 0x99b11 rotn (fok), 0x99b19 dist; állandók: 0x915d8.. */
-    if (v == 0 || v == 3) g_yaw_ofs -= 0.1f / 57.29578f;
-    if (v == 1 || v == 4) g_yaw_ofs += 0.1f / 57.29578f;
-    if (v >= 2) g_dist += 0.01f;                /* a port kamerájának nagyításán át (közelítés) */
+    if (g_dos && g_cm_preset == 0x41) {         /* a beállított nézet (dcont_start) célja csúszik, pontosan mint az eredetiben (0x99b11 / 0x99b19) */
+        if (v == 0 || v == 3) g_cm_ty -= 0.1f;
+        if (v == 1 || v == 4) g_cm_ty += 0.1f;
+        if (v >= 2) g_cm_td += 0.01f;
+    } else {
+        if (v == 0 || v == 3) g_yaw_ofs -= 0.1f / 57.29578f;
+        if (v == 1 || v == 4) g_yaw_ofs += 0.1f / 57.29578f;
+        if (v >= 2) g_dist += 0.01f;            /* a port kamerájának nagyításán át (közelítés, ha nincs beállított nézet) */
+    }
     g_fight.p[0].in = g_fight.p[1].in = 0;
     fight_tick(&g_fight);
     for (int s = 0; s < g_fight.nsnd; s++) sfx_play(g_fight.snd[s].bank, g_fight.snd[s].index);
@@ -3736,7 +3855,7 @@ int main(int argc, char **argv)
         cfg_apply();
         for (int i = 0; i < SDL_NumJoysticks(); i++) pad_added(i);
         if (g_dos && !g_debug_fight) {          /* DOS: a saját menük (dosfe.c) */
-            DosFeHost host = { &g_pac, win, g_pac_dir, dos_menu_input, di_scan, dos_fe_event, dos_fe_config };
+            DosFeHost host = { &g_pac, win, g_pac_dir, dos_menu_input, di_scan, dos_fe_event, dos_fe_config, dos_name_scene };
             dosfe_init(&host);
             g_dos_fe = 1;
         }

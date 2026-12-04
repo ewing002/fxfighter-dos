@@ -108,10 +108,33 @@ static void test_script(void)
     }
 }
 
+static const DosFeScene *g_scene;             /* a névbeírás 3D jelenete (a host rajzolja a lap alá; a lap 0-s színe átlátszó) */
+static const uint8_t *g_under;                /* a 3D réteg alatti lap (pl. a bolygók panorámája), NULL = nincs */
+static void (*g_gl3d)(int x, int y, int w, int h);   /* a dosfe saját 3D rétege (a bolygók GL-ben), NULL = nincs */
+static void render_page(const uint8_t *pg);
+
 static void test_dump(void)
 {
     const char *path = getenv("FX_DOSFE_SHOT");
     const uint8_t *pg = g_front;                     /* az utoljára kitett kép */
+    if ((g_scene && H.scene) || g_gl3d) {            /* 3D jelenet: a GL kép visszaolvasása (az ablak 4:3-as része) */
+        render_page(pg);
+        int w, h;
+        SDL_GL_GetDrawableSize(H.win, &w, &h);
+        uint8_t *px = malloc((size_t)w * h * 3);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, px);
+        FILE *f = fopen(path, "wb");
+        if (f && px) {
+            fprintf(f, "P6\n%d %d\n255\n", w, h);
+            for (int y = h - 1; y >= 0; y--) fwrite(px + (size_t)y * w * 3, 1, (size_t)w * 3, f);
+        }
+        if (f) fclose(f);
+        free(px);
+        printf("dosfe: frame %d -> %s (3D)\n", g_test_frames, path);
+        fflush(stdout);
+        exit(0);
+    }
     FILE *f = fopen(path, "wb");
     if (f) {
         fprintf(f, "P6\n%d %d\n255\n", SCR_W, SCR_H);
@@ -134,32 +157,27 @@ static void show(const uint8_t *pg)
         return;
     }
     pump();
-    static uint8_t rgba[SCR_N * 4];
-    for (int i = 0; i < SCR_N; i++) {
-        const uint8_t *c = g_dac[pg[i]];
-        rgba[i * 4] = c[0]; rgba[i * 4 + 1] = c[1]; rgba[i * 4 + 2] = c[2]; rgba[i * 4 + 3] = 255;
-    }
-    int w, h;
-    SDL_GL_GetDrawableSize(H.win, &w, &h);
-    float sc = (float)h / 480.0f;
-    if (640.0f * sc > (float)w) sc = (float)w / 640.0f;
-    float vw = 640.0f * sc, vh = 480.0f * sc, ox = ((float)w - vw) * 0.5f, oy = ((float)h - vh) * 0.5f;
-    glViewport(0, 0, w, h);
-    glClearColor(0, 0, 0, 1);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glOrtho(0, w, h, 0, -1, 1);
-    glMatrixMode(GL_MODELVIEW);  glPushMatrix(); glLoadIdentity();
-    glDisable(GL_DEPTH_TEST); glDisable(GL_LIGHTING); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
-    if (!g_tex) glGenTextures(1, &g_tex);
+    render_page(pg);
+    SDL_GL_SwapWindow(H.win);
+}
+
+/* egy 320x200-as lap textúrás négyszögként (a 0-s szín átlátszó, ha alpha0) */
+static void page_quad(const uint8_t *pg, int alpha0, GLuint *tex, float ox, float oy, float vw, float vh)
+{
+    static uint8_t pad[512 * 256 * 4];             /* 320x200 nem kettő hatványa: 512x256-os textúra bal felső sarkába kerül */
+    for (int y = 0; y < SCR_H; y++)
+        for (int x = 0; x < SCR_W; x++) {
+            const uint8_t v = pg[y * SCR_W + x], *c = g_dac[v];
+            uint8_t *d = pad + ((size_t)y * 512 + x) * 4;
+            d[0] = c[0]; d[1] = c[1]; d[2] = c[2]; d[3] = alpha0 && !v ? 0 : 255;
+        }
+    if (!*tex) glGenTextures(1, tex);
     glEnable(GL_TEXTURE_2D);
-    glBindTexture(GL_TEXTURE_2D, g_tex);
+    glBindTexture(GL_TEXTURE_2D, *tex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
-    /* 320x200 nem kettő hatványa: 512x256-os textúra bal felső sarkába kerül */
-    static uint8_t pad[512 * 256 * 4];
-    for (int y = 0; y < SCR_H; y++) memcpy(pad + (size_t)y * 512 * 4, rgba + (size_t)y * SCR_W * 4, SCR_W * 4);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 512, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, pad);
     float u1 = (float)SCR_W / 512.0f, v1 = (float)SCR_H / 256.0f;
     glColor4f(1, 1, 1, 1);
@@ -170,9 +188,49 @@ static void show(const uint8_t *pg)
     glTexCoord2f(0, v1);  glVertex2f(ox, oy + vh);
     glEnd();
     glDisable(GL_TEXTURE_2D);
-    glEnable(GL_DEPTH_TEST);
+}
+
+static void ortho_begin(int w, int h)
+{
+    glViewport(0, 0, w, h);
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity(); glOrtho(0, w, h, 0, -1, 1);
+    glMatrixMode(GL_MODELVIEW);  glPushMatrix(); glLoadIdentity();
+    glDisable(GL_DEPTH_TEST); glDisable(GL_LIGHTING); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
+}
+
+static void ortho_end(void)
+{
     glPopMatrix(); glMatrixMode(GL_PROJECTION); glPopMatrix(); glMatrixMode(GL_MODELVIEW);
-    SDL_GL_SwapWindow(H.win);
+}
+
+/* a lap kirajzolása: alul a g_under lap (ha van), rá a 3D réteg (a host névbeíró jelenete vagy a g_gl3d), legfelül a lap
+ * (3D réteg esetén a 0-s színe átlátszó) */
+static void render_page(const uint8_t *pg)
+{
+    int scene = g_scene && H.scene, layered = scene || g_gl3d;
+    static GLuint tex_under;
+    int w, h;
+    SDL_GL_GetDrawableSize(H.win, &w, &h);
+    float sc = (float)h / 480.0f;
+    if (640.0f * sc > (float)w) sc = (float)w / 640.0f;
+    float vw = 640.0f * sc, vh = 480.0f * sc, ox = ((float)w - vw) * 0.5f, oy = ((float)h - vh) * 0.5f;
+    glViewport(0, 0, w, h);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    if (g_under) { ortho_begin(w, h); page_quad(g_under, 0, &tex_under, ox, oy, vw, vh); ortho_end(); }
+    if (layered) {                                  /* a 3D réteg a lap helyén; utána vissza a teljes ablakra */
+        if (scene) H.scene(g_scene, (int)(ox + 0.5f), (int)(oy + 0.5f), (int)(vw + 0.5f), (int)(vh + 0.5f));
+        else g_gl3d((int)(ox + 0.5f), (int)(oy + 0.5f), (int)(vw + 0.5f), (int)(vh + 0.5f));
+        glViewport(0, 0, w, h);
+        glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+        glMatrixMode(GL_PROJECTION); glLoadIdentity();
+    }
+    ortho_begin(w, h);
+    if (layered) { glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); }
+    page_quad(pg, layered, &g_tex, ox, oy, vw, vh);
+    glDisable(GL_BLEND);
+    glEnable(GL_DEPTH_TEST);
+    ortho_end();
 }
 
 static void flip(void)                      /* 0x16e48: a rajzpuffer kimásolása a képernyőre */
@@ -1328,8 +1386,7 @@ static void stats_screen(void)              /* 0x1c79b */
 /*  Rekordok (0x1cf93): front/hiscore.cmp; hívásonként váltakozva a     */
 /*  „TOP TEN BEST COMBOS” (0x1ce64) és a legjobb idők görgetett listája  */
 /*  (0x30d17, 20 sor), 8 mp vagy gombnyomásig. A névbeírás (0x311d8) a   */
-/*  port saját 2D-s változata: az eredetiben a betűk 3D-s kerekén       */
-/*  (fonts/letters.dat) forgatva választ.                               */
+/*  betűk 3D-s kerekén (fonts/letters.dat) forgatva választ (wheel_*).   */
 /* ------------------------------------------------------------------ */
 typedef struct { char name[12]; int32_t time; char chr[12]; } HiRec;     /* 0x1c bájt (0x9a292) */
 static HiRec g_hi[20];
@@ -1527,6 +1584,9 @@ static const char *const HI_ITEM[32] = { "A","B","C","D","E","F","G","H","I","J"
                                          "!","-","*","SP","<","END" };
 
 /* a játékos ideje (PIT) bekerül-e a listába; ha igen, a névbeírás után ment. Visszatérés: -1 = Esc */
+static void wheel_load(void);                 /* a 3D betűkerék (lent, a bolygók raszterezője után) */
+static void wheel_draw(float cur, int sel, float pop);
+
 static int hi_name_entry(int fighter, int64_t total)
 {
     hi_load(); names_load();
@@ -1543,6 +1603,10 @@ static int hi_name_entry(int fighter, int64_t total)
     pal_from(g_work, 0x100); pal_apply();
     g_font = g_work + 0xfd20;
     int sel = 0, len = 0, ret = 0, hold = 0;
+    float cur = 0, pop = 0;                         /* a kerék állása (betűben) és a megerősített betű kiugrása */
+    DosFeScene scn = { fighter, 0, 0, 0 };
+    if (H.scene && !getenv("FX_NOSCENE")) g_scene = &scn;   /* a 3D jelenet a hostban (0-s aréna, a győztes harcos, a betűkerék) */
+    else wheel_load();
     g_deb[0] = g_deb[1] = 0; ed_prime(); (void)any_key();
     while (!g_quit) {
         if (key_hit(1)) { ret = -1; break; }
@@ -1551,23 +1615,29 @@ static int hi_name_entry(int fighter, int64_t total)
             if (k == 0xcb) { sel = (sel + 31) & 31; sfx_play(1, 1); }
             else if (k == 0xcd) { sel = (sel + 1) & 31; sfx_play(1, 1); }
             else if (k == 0x39) {
-                sfx_play(1, 1);
+                sfx_play(1, 1); pop = 1.0f;
                 if (sel == 31) len = 3;             /* END */
                 else if (sel == 30) { if (len > 0) nm[--len] = 0; }
                 else { nm[len++] = sel < 26 ? (char)('A' + sel) : sel == 26 ? '!' : sel == 27 ? '-' : sel == 28 ? '*' : ' '; nm[len] = 0; }
             }
         }
-        memcpy(g_screen, g_work + 800, 0x3e30 * 4);
+        if (g_scene) memset(g_screen, 0, SCR_N);    /* a 3D jelenet fölé csak a szövegek kerülnek */
+        else memcpy(g_screen, g_work + 800, 0x3e30 * 4);
         text_draw(0x50, 8, "ENTER NAME", 0);
         char shown[8]; snprintf(shown, sizeof shown, "%-3s", nm);
         if (len < 3 && cfg_blink()) shown[len] = '_';
         snprintf(g_hi[rank].name, sizeof g_hi[rank].name, "%s", len >= 3 ? nm : shown);
         hi_row(0, rank, NULL);
-        for (int d = -4; d <= 4; d++) {             /* a kerék: a kijelölt elem középen, villog */
-            const char *s = HI_ITEM[(sel + d + 32) & 31];
-            int x = 0xa0 - (text_width(s) >> 1) + d * 28;
-            if (d == 0 && !cfg_blink()) continue;
-            text_draw(x, 0x70, s, d == 0 ? 1 : 0);
+        {                                           /* a 3D kerék: a 0x800-as lépés 400 / kocka (kb. 5 kocka) */
+            float diff = (float)sel - cur;
+            while (diff > 16) diff -= 32;
+            while (diff < -16) diff += 32;
+            float stp = 400.0f / 2048.0f * 0.7f;    /* 48 Hz-es egység a 70 Hz-es kockához */
+            if (diff > stp) cur += stp; else if (diff < -stp) cur -= stp; else cur = (float)sel;
+            if (cur < 0) cur += 32; else if (cur >= 32) cur -= 32;
+            if (g_scene) { scn.cur = cur; scn.sel = sel; scn.pop = pop; }
+            else wheel_draw(cur, sel, pop);
+            if (pop > 0) { pop -= 1.0f / 14.0f; if (pop < 0) pop = 0; }
         }
         flip();
         if (len >= 3) {                             /* kész: a sor még egy kicsit látszik */
@@ -1576,6 +1646,7 @@ static int hi_name_entry(int fighter, int64_t total)
         }
         frame_step(fe_time());
     }
+    g_scene = NULL;
     cls(); flip();
     if (ret == 0) { hi_save(); return 0; }
     g_hi_ok = 0; hi_load();                          /* Esc: nem kerül be */
@@ -1814,7 +1885,7 @@ static void vs_screen(void)
 static Model    g_pm[24];
 static int      g_npm;
 static float    g_pc[24][3];                /* a modellek középpontja (a modell saját koordinátáiban) */
-static float  (*g_pn[24])[3];               /* csúcsnormálisok */
+static float  (*g_pn[24])[3];               /* sarok-normálisok: laponként 3 (a simítási csoportok szerint, mint a BrModelPrepare) */
 static uint8_t *g_ptex;                     /* fighters/planets.cmp, 256x256: a THESUN anyag textúrája */
 static float    g_zb[SCR_N];
 static char     g_pdesc[9][257];            /* a bolygók leírása (FIGHT.EXE 0x95e7e, 9 × 256 bájt) */
@@ -1830,21 +1901,55 @@ static void planets_load(void)
         float c[3] = { 0, 0, 0 };
         for (int k = 0; k < m->nverts; k++) { c[0] += m->verts[k].x; c[1] += m->verts[k].y; c[2] += m->verts[k].z; }
         for (int a = 0; a < 3; a++) g_pc[i][a] = m->nverts ? c[a] / (float)m->nverts : 0;
-        g_pn[i] = calloc((size_t)(m->nverts ? m->nverts : 1), sizeof *g_pn[i]);
-        for (int f = 0; f < m->nfaces; f++) {           /* simított normálisok, kifelé fordítva */
+    }
+    /* a lapok normálisa a körüljárásból; az előjelet a gömbök adják (a középpontjuktól kifelé mutasson), a többi modell ugyanezt kapja */
+    int sgn = 0;
+    for (int i = 0; i < g_npm; i++) {
+        const Model *m = &g_pm[i];
+        if (m->nfaces < 50 || m->nverts > 100) continue;     /* a gömbök (52 vagy 100 csúcs) */
+        for (int f = 0; f < m->nfaces; f++) {
             const Face *fc = &m->faces[f];
             if (fc->v[0] >= m->nverts || fc->v[1] >= m->nverts || fc->v[2] >= m->nverts) continue;
             const Vec3 *a = &m->verts[fc->v[0]], *b = &m->verts[fc->v[1]], *e = &m->verts[fc->v[2]];
             float u[3] = { b->x - a->x, b->y - a->y, b->z - a->z }, w[3] = { e->x - a->x, e->y - a->y, e->z - a->z };
             float n[3] = { u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0] };
             float out[3] = { a->x - g_pc[i][0], a->y - g_pc[i][1], a->z - g_pc[i][2] };
-            if (n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0) { n[0] = -n[0]; n[1] = -n[1]; n[2] = -n[2]; }
-            for (int k = 0; k < 3; k++) for (int a2 = 0; a2 < 3; a2++) g_pn[i][fc->v[k]][a2] += n[a2];
+            sgn += n[0] * out[0] + n[1] * out[1] + n[2] * out[2] >= 0 ? 1 : -1;
         }
-        for (int k = 0; k < m->nverts; k++) {
-            float *n = g_pn[i][k], l = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-            if (l > 0) { n[0] /= l; n[1] /= l; n[2] /= l; }
+    }
+    float fs = sgn >= 0 ? 1.0f : -1.0f;
+    for (int i = 0; i < g_npm; i++) {
+        Model *m = &g_pm[i];
+        int nf = m->nfaces ? m->nfaces : 1;
+        float (*fn)[3] = calloc((size_t)nf, sizeof *fn);
+        g_pn[i] = calloc((size_t)nf * 3, sizeof *g_pn[i]);
+        for (int f = 0; f < m->nfaces; f++) {
+            const Face *fc = &m->faces[f];
+            if (fc->v[0] >= m->nverts || fc->v[1] >= m->nverts || fc->v[2] >= m->nverts) continue;
+            const Vec3 *a = &m->verts[fc->v[0]], *b = &m->verts[fc->v[1]], *e = &m->verts[fc->v[2]];
+            float u[3] = { b->x - a->x, b->y - a->y, b->z - a->z }, w[3] = { e->x - a->x, e->y - a->y, e->z - a->z };
+            float n[3] = { u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0] };
+            float l = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+            if (l > 0) for (int a2 = 0; a2 < 3; a2++) fn[f][a2] = fs * n[a2] / l;
         }
+        /* a sarok normálisa: a csúcsot használó lapok normálisainak összege, ha van közös simítási csoportjuk (a 0-s csoport: lapos) */
+        for (int f = 0; f < m->nfaces; f++) {
+            const Face *fc = &m->faces[f];
+            for (int c = 0; c < 3; c++) {
+                float *n = g_pn[i][f * 3 + c];
+                n[0] = fn[f][0]; n[1] = fn[f][1]; n[2] = fn[f][2];
+                if (!fc->smooth) continue;
+                for (int g = 0; g < m->nfaces; g++) {
+                    const Face *gc = &m->faces[g];
+                    if (g == f || !(gc->smooth & fc->smooth)) continue;
+                    if (gc->v[0] != fc->v[c] && gc->v[1] != fc->v[c] && gc->v[2] != fc->v[c]) continue;
+                    n[0] += fn[g][0]; n[1] += fn[g][1]; n[2] += fn[g][2];
+                }
+                float l = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                if (l > 0) { n[0] /= l; n[1] /= l; n[2] /= l; }
+            }
+        }
+        free(fn);
     }
     d = pac_get(H.pac, "fight/fighters/planets.cmp", &sz);
     g_ptex = d ? cmp_decode(d, sz, &usz) : NULL;
@@ -1868,6 +1973,9 @@ static void planets_load(void)
         fclose(f);
     }
 }
+
+static uint8_t g_wramp[64];                  /* a betűkerék színrámpája (a paletta narancs elemei) */
+static int     g_nwramp = 1;
 
 typedef struct { float x, y, z, a, b; } PV;  /* képernyő x, y, mélység (-z), és a két interpolált érték */
 
@@ -1899,6 +2007,10 @@ static void tri(const PV *p0, const PV *p1, const PV *p2, int mode, int base, in
                 if (a < 0) a = 0;
                 if (a > 0.9999f) a = 0.9999f;
                 g_screen[i] = (uint8_t)(base + (int)(a * (float)range));
+            } else if (mode == 2) {
+                if (a < 0) a = 0;
+                if (a > 0.9999f) a = 0.9999f;
+                g_screen[i] = g_wramp[(int)(a * (float)g_nwramp)];
             } else if (g_ptex) {
                 float b = w0 * p0->b + w1 * p1->b + w2 * p2->b;
                 int u = (int)(a * 256.0f) & 255, v = (int)(b * 256.0f) & 255;
@@ -1921,17 +2033,13 @@ static void planets_render(const float *rot, const uint8_t *vis, const float cam
         const Model *m = &g_pm[mi];
         float ang = (k >= 0 && k < 10) ? rot[k] / 57.29578f : 0, c = cosf(ang), s = sinf(ang);
         PV *pv = malloc(sizeof *pv * (size_t)(m->nverts ? m->nverts : 1));
-        float *lt = malloc(sizeof *lt * (size_t)(m->nverts ? m->nverts : 1));
+        float (*wpos)[3] = malloc(sizeof *wpos * (size_t)(m->nverts ? m->nverts : 1));
         int *ok = malloc(sizeof *ok * (size_t)(m->nverts ? m->nverts : 1));
         for (int v = 0; v < m->nverts; v++) {
             const Vec3 *q = &m->verts[v];
             /* BrMatrix34RotateY: sor-vektor szorzás, (x, y, z) -> (x c + z s, y, -x s + z c) */
             float w[3] = { q->x * c + q->z * s, q->y, -q->x * s + q->z * c };
-            const float *n0 = g_pn[mi][v];
-            float n[3] = { n0[0] * c + n0[2] * s, n0[1], -n0[0] * s + n0[2] * c };
-            float L[3] = { -w[0], -w[1], -w[2] }, ll = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
-            float d = ll > 0 ? (n[0] * L[0] + n[1] * L[1] + n[2] * L[2]) / ll : 0;
-            lt[v] = d;                              /* pontfény a Nap helyén (0x16f11: light, típus 0) */
+            wpos[v][0] = w[0]; wpos[v][1] = w[1]; wpos[v][2] = w[2];
             float r[3] = { w[0] - cam[0], w[1] - cam[1], w[2] - cam[2] };
             float xc = r[0] * R[0][0] + r[1] * R[0][1] + r[2] * R[0][2];
             float yc = r[0] * R[1][0] + r[1] * R[1][1] + r[2] * R[1][2];
@@ -1955,11 +2063,18 @@ static void planets_render(const float *rot, const uint8_t *vis, const float cam
             else {
                 float ka = mt ? mt->ka : 0.55f, kd = mt ? mt->kd : 0.2f;
                 int base = mt ? mt->base : 0, range = mt ? mt->range : 16;
-                a.a = ka + kd * fmaxf(0, lt[fc->v[0]]); b.a = ka + kd * fmaxf(0, lt[fc->v[1]]); e.a = ka + kd * fmaxf(0, lt[fc->v[2]]);
+                float lt[3];
+                for (int cc = 0; cc < 3; cc++) {        /* pontfény a Nap helyén (0x16f11: light, típus 0, attenuation_c = 1), a sarok normálisával */
+                    const float *n0 = g_pn[mi][f * 3 + cc], *w = wpos[fc->v[cc]];
+                    float n[3] = { n0[0] * c + n0[2] * s, n0[1], -n0[0] * s + n0[2] * c };
+                    float L[3] = { -w[0], -w[1], -w[2] }, ll = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
+                    lt[cc] = ll > 0 ? (n[0] * L[0] + n[1] * L[1] + n[2] * L[2]) / ll : 0;
+                }
+                a.a = ka + kd * fmaxf(0, lt[0]); b.a = ka + kd * fmaxf(0, lt[1]); e.a = ka + kd * fmaxf(0, lt[2]);
                 tri(&a, &b, &e, 0, base, range);
             }
         }
-        free(pv); free(lt); free(ok);
+        free(pv); free(wpos); free(ok);
     }
 }
 
@@ -1970,7 +2085,206 @@ static const DosMat_ *mat_find(const char *n)
     return NULL;
 }
 
+/* ------------------------------------------------------------------ */
+/*  A névbeírás betűkereke (0x311d8): fonts/letters.dat, 32 modell      */
+/*  (A-Z, !, -, *, szóköz, nyíl = törlés, END), egy 2,0 sugarú gyűrűn,  */
+/*  11,25 fokonként (0x800 a 0x10000-ből; a kiválasztott a 78,75°-nál,  */
+/*  0x3800). A kerék lépésenként 0x800-at fordul (400 / kocka).          */
+/*  A port a gyűrűt a bolygók szoftveres raszterezőjével rajzolja       */
+/*  (laposan árnyalva, a betűk a font narancs rámpájával); az eredeti   */
+/*  jelenet (0-s aréna, a győztes harcos középen, 0x2a6fa kamera)       */
+/*  nincs meg.                                                          */
+/* ------------------------------------------------------------------ */
+static Model g_wm[32];
+static int   g_nwm;
+
+static void wheel_load(void)
+{
+    if (!g_nwm) {
+        size_t sz;
+        const uint8_t *d = pac_get(H.pac, "fight/fonts/letters.dat", &sz);
+        if (d) g_nwm = model_load_all(d, sz, g_wm, 32);
+    }
+    int n = 0;                                      /* rámpa: a paletta narancs (r >= g >= b) elemei fényesség szerint */
+    int idx[256], lum[256];
+    for (int i = 1; i < 256; i++) {
+        int r = g_palbuf[i * 3], g = g_palbuf[i * 3 + 1], b = g_palbuf[i * 3 + 2];
+        if (r >= g && g >= b && r - b > 40 && r > 40 && g * 10 >= r * 4 && g * 10 <= r * 8 && b * 10 <= r * 5) { idx[n] = i; lum[n] = r + g; n++; }
+    }
+    for (int i = 1; i < n; i++)                     /* beszúró rendezés */
+        for (int j = i; j > 0 && lum[j] < lum[j - 1]; j--) {
+            int t = lum[j]; lum[j] = lum[j - 1]; lum[j - 1] = t; t = idx[j]; idx[j] = idx[j - 1]; idx[j - 1] = t;
+        }
+    if (n > 64) n = 64;
+    if (n < 1) { g_wramp[0] = 1; n = 1; } else for (int i = 0; i < n; i++) g_wramp[i] = (uint8_t)idx[i];
+    g_nwramp = n;
+}
+
+static void wheel_draw(float cur, int sel, float pop)
+{
+    if (!g_nwm) return;
+    for (int i = 0; i < SCR_N; i++) g_zb[i] = 1e30f;
+    const float PI = 3.14159265f, R0 = 2.0f;
+    const float phi = 78.75f * PI / 180.0f, D = 5.2f, Hh = 2.6f, F = 225.0f;
+    float C[3] = { D * cosf(phi), D * sinf(phi), Hh }, T[3] = { 0, 0, 0.0f };
+    float f[3] = { T[0] - C[0], T[1] - C[1], T[2] - C[2] };
+    float fl = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+    for (int a = 0; a < 3; a++) f[a] /= fl;
+    float r[3] = { f[1], -f[0], 0 };                /* f x Z */
+    float rl = sqrtf(r[0] * r[0] + r[1] * r[1]);
+    r[0] /= rl; r[1] /= rl;
+    float u[3] = { r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0] };
+    const float L[3] = { 0.35f, 0.55f, 0.75f };     /* a fény iránya (felülről, a kamera felől) */
+    float ll = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
+    for (int k = 0; k < g_nwm; k++) {
+        const Model *m = &g_wm[k];
+        float th = phi + (float)(k - cur) * (11.25f * PI / 180.0f);       /* a kijelölt a 78,75°-nál; a nagyobb index balra megy */
+        float rad = R0 + (k == sel ? 0.8f * sinf(PI * pop) : 0);
+        float ct = cosf(th), st = sinf(th);
+        float P[3] = { rad * ct, rad * st, 0 };
+        float tg[3] = { -st, ct, 0 }, ou[3] = { ct, st, 0 };               /* érintő, kifelé */
+        PV *pv = malloc(sizeof *pv * (size_t)(m->nverts ? m->nverts : 1));
+        float (*wp)[3] = malloc(sizeof *wp * (size_t)(m->nverts ? m->nverts : 1));
+        for (int v = 0; v < m->nverts; v++) {
+            const Vec3 *q = &m->verts[v];
+            /* a betű előlapja a -Y irány: a helyi x az érintő, a -y kifelé, a z fölfelé */
+            float w[3] = { P[0] + q->x * tg[0] - q->y * ou[0], P[1] + q->x * tg[1] - q->y * ou[1], P[2] + q->z };
+            memcpy(wp[v], w, sizeof w);
+            float d[3] = { w[0] - C[0], w[1] - C[1], w[2] - C[2] };
+            float xc = d[0] * r[0] + d[1] * r[1] + d[2] * r[2];
+            float yc = d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
+            float zc = d[0] * f[0] + d[1] * f[1] + d[2] * f[2];
+            float iz = zc > 0.1f ? 1.0f / zc : 0;
+            pv[v].x = 160.0f + xc * iz * F;
+            pv[v].y = 134.0f - yc * iz * F;
+            pv[v].z = zc; pv[v].a = 0; pv[v].b = 0;
+        }
+        for (int fi = 0; fi < m->nfaces; fi++) {
+            const Face *fc = &m->faces[fi];
+            if (fc->v[0] >= m->nverts || fc->v[1] >= m->nverts || fc->v[2] >= m->nverts) continue;
+            const float *A = wp[fc->v[0]], *B = wp[fc->v[1]], *E = wp[fc->v[2]];
+            float e1[3] = { B[0] - A[0], B[1] - A[1], B[2] - A[2] }, e2[3] = { E[0] - A[0], E[1] - A[1], E[2] - A[2] };
+            float n[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+            float nl2 = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+            if (nl2 < 1e-9f) continue;
+            for (int a = 0; a < 3; a++) n[a] /= nl2;
+            float vc[3] = { C[0] - A[0], C[1] - A[1], C[2] - A[2] };
+            if (n[0] * vc[0] + n[1] * vc[1] + n[2] * vc[2] < 0) { n[0] = -n[0]; n[1] = -n[1]; n[2] = -n[2]; }
+            float lam = (n[0] * L[0] + n[1] * L[1] + n[2] * L[2]) / ll;
+            float sh = 0.30f + 0.70f * (lam > 0 ? lam : 0);
+            if (fc->mat == 2) sh *= 0.75f;          /* FBANK6: az oldalak sötétebbek */
+            if (k == sel) sh += 0.25f;              /* a kiválasztott betű fényesebb */
+            PV a = pv[fc->v[0]], b = pv[fc->v[1]], e = pv[fc->v[2]];
+            if (a.z < 0.2f || b.z < 0.2f || e.z < 0.2f) continue;
+            a.a = b.a = e.a = sh;
+            tri(&a, &b, &e, 2, 0, 0);
+        }
+        free(pv); free(wp);
+    }
+}
+
 /* 0x16f11: def = a sorrend szerinti ellenfél (0..8). Visszaad: a választott harcos (1..9) vagy -1 (Esc) */
+/* a bolygók GL-ben (port-bővítés, az alapértelmezés; FX_SWPLANETS=1: a szoftveres raszterező): ugyanaz a jelenet, fény és
+ * rámpa, de a színek a rámpán folytonosan simítva (a két szomszédos palettaszín keveréke), a Nap textúrája szűrve */
+static struct { const float *rot; const uint8_t *vis; float cam[3], R[3][3]; } g_pgl;
+static GLuint g_psun_tex;
+static int    g_psun_ok;
+
+static void ramp_rgb(int base, int range, float a, float out[3])
+{
+    if (a < 0) a = 0;
+    float f = a * (float)range - 0.5f;             /* a rámpa elemeinek közepe */
+    if (f < 0) f = 0;
+    if (f > (float)(range - 1)) f = (float)(range - 1);
+    int i = (int)f; float t = f - (float)i;
+    int j = i + 1 < range ? i + 1 : i;
+    const uint8_t *c0 = g_dac[(base + i) & 255], *c1 = g_dac[(base + j) & 255];
+    for (int k = 0; k < 3; k++) out[k] = ((float)c0[k] * (1 - t) + (float)c1[k] * t) / 255.0f;
+}
+
+static void planets_gl(int x, int y, int w, int h)
+{
+    if (!g_psun_ok && g_ptex) {                     /* a Nap textúrája a mostani palettával (256x256) */
+        uint8_t *rgba = malloc(256 * 256 * 4);
+        if (rgba) {
+            for (int i = 0; i < 65536; i++) { const uint8_t *c = g_dac[g_ptex[i]]; rgba[i * 4] = c[0]; rgba[i * 4 + 1] = c[1]; rgba[i * 4 + 2] = c[2]; rgba[i * 4 + 3] = 255; }
+            if (!g_psun_tex) glGenTextures(1, &g_psun_tex);
+            glBindTexture(GL_TEXTURE_2D, g_psun_tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, GL_TRUE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 256, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+            free(rgba);
+            g_psun_ok = 1;
+        }
+    }
+    glViewport(x, y, w, h);
+    glEnable(GL_SCISSOR_TEST); glScissor(x, y, w, h);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    glEnable(GL_DEPTH_TEST); glDepthMask(GL_TRUE); glDepthFunc(GL_LESS);
+    glDisable(GL_LIGHTING); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
+    glShadeModel(GL_SMOOTH);
+    glMatrixMode(GL_PROJECTION); glLoadIdentity();
+    const float zn = 0.1f, t = zn * tanf(22.5f / 57.29578f);    /* field_of_view 45°, aspect 1,46, hither 0,1, yon 150 (0x96790) */
+    glFrustum(-t * 1.46f, t * 1.46f, -t, t, zn, 150.0f);
+    glMatrixMode(GL_MODELVIEW);
+    const float (*R)[3] = g_pgl.R; const float *cam = g_pgl.cam;
+    GLfloat m[16] = { R[0][0], R[1][0], R[2][0], 0,  R[0][1], R[1][1], R[2][1], 0,  R[0][2], R[1][2], R[2][2], 0,
+                      -(R[0][0] * cam[0] + R[0][1] * cam[1] + R[0][2] * cam[2]),
+                      -(R[1][0] * cam[0] + R[1][1] * cam[1] + R[1][2] * cam[2]),
+                      -(R[2][0] * cam[0] + R[2][1] * cam[1] + R[2][2] * cam[2]), 1 };
+    glLoadMatrixf(m);
+    for (int k = -1; k < 15; k++) {
+        int mi = k < 0 ? 15 : 14 - k;              /* a szereplők listája a fájl fordítottja; a Nap a gyökérben */
+        if (mi >= g_npm || (k >= 0 && !g_pgl.vis[k])) continue;
+        const Model *md = &g_pm[mi];
+        float ang = (k >= 0 && k < 10) ? g_pgl.rot[k] : 0, c = cosf(ang / 57.29578f), sn = sinf(ang / 57.29578f);
+        glPushMatrix();
+        glRotatef(ang, 0, 1, 0);                    /* BrMatrix34RotateY */
+        for (int f = 0; f < md->nfaces; f++) {
+            const Face *fc = &md->faces[f];
+            if (fc->v[0] >= md->nverts || fc->v[1] >= md->nverts || fc->v[2] >= md->nverts) continue;
+            const char *mn = fc->mat && fc->mat <= md->nmats ? md->mats[fc->mat - 1] : "";
+            int sun = !strcmp(mn, "THESUN") && md->uvs && g_psun_ok;
+            const DosMat_ *mt = sun ? NULL : mat_find(mn);
+            float ka = mt ? mt->ka : 0.55f, kd = mt ? mt->kd : 0.2f;
+            int base = mt ? mt->base : 0, range = mt ? mt->range : 16;
+            if (sun) { glEnable(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, g_psun_tex); glColor3f(1, 1, 1); }
+            glBegin(GL_TRIANGLES);
+            for (int cc = 0; cc < 3; cc++) {
+                const Vec3 *q = &md->verts[fc->v[cc]];
+                if (sun) glTexCoord2f(md->uvs[fc->v[cc]].u, md->uvs[fc->v[cc]].v);
+                else {                              /* pontfény a Nap helyén, a sarok normálisával (mint a szoftveres raszterezőben) */
+                    float w[3] = { q->x * c + q->z * sn, q->y, -q->x * sn + q->z * c };
+                    const float *n0 = g_pn[mi][f * 3 + cc];
+                    float n[3] = { n0[0] * c + n0[2] * sn, n0[1], -n0[0] * sn + n0[2] * c };
+                    float ll = sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+                    float lt = ll > 0 ? -(n[0] * w[0] + n[1] * w[1] + n[2] * w[2]) / ll : 0;
+                    float rgb[3]; ramp_rgb(base, range, ka + kd * fmaxf(0, lt), rgb);
+                    glColor3fv(rgb);
+                }
+                glVertex3f(q->x, q->y, q->z);
+            }
+            glEnd();
+            if (sun) glDisable(GL_TEXTURE_2D);
+        }
+        glPopMatrix();
+    }
+    glDisable(GL_DEPTH_TEST);
+}
+
+/* port-beállítás (planet_software, az indító): a bolygók szoftveresen, az eredeti szerint */
+static int planet_sw_enabled(void)
+{
+    DosFeCfg c;
+    memset(&c, 0, sizeof c);
+    H.config(&c, DOSFE_CFG_GET);
+    return c.planetsw;
+}
+
 static int planet_screen(int def)
 {
     static const uint8_t ORDER[9] = { 0, 1, 2, 3, 4, 5, 6, 7, 8 };   /* 0x9677e: választás -> harcos - 1 */
@@ -1992,6 +2306,9 @@ static int planet_screen(int def)
     memset(tbuf, 0xa5, sizeof tbuf);
     cls(); flip();
     pal_from(g_work, 0x100); pal_apply();
+    int hw = !getenv("FX_SWPLANETS") && !(H.config && planet_sw_enabled());   /* port: a bolygók GL-ben (az indítóban vagy FX_SWPLANETS=1: az eredeti szerinti szoftveres raszterezés) */
+    static uint8_t under[SCR_N];
+    g_psun_ok = 0;
     int sel = 0;
     for (int i = 0; i < 9; i++) if (ORDER[i] == def) sel = i;
     int fighter = ORDER[sel];
@@ -2050,13 +2367,19 @@ static int planet_screen(int def)
         /* ---- rajz: panoráma (0x157f5: 11 sorral lejjebb, a tetején kitöltés), jelenet, rátétek ---- */
         int off = ((int)lroundf(-th)) % 640;
         if (off < 0) off += 640;
-        memset(g_screen, pano[0], 12 * 320);
+        uint8_t *bg = hw ? under : g_screen;
+        memset(bg, pano[0], 12 * 320);
         for (int y = 12; y < SCR_H; y++) {
             const uint8_t *src = pano + (y - 11) * 640;
-            for (int x = 0; x < SCR_W; x++) g_screen[y * 320 + x] = src[(x + off) % 640];
+            for (int x = 0; x < SCR_W; x++) bg[y * 320 + x] = src[(x + off) % 640];
         }
-        memset(g_screen + 199 * 320, 0, 320);
-        planets_render(rot, vis, cam, R);
+        memset(bg + 199 * 320, 0, 320);
+        if (hw) {                                   /* GL: a panoráma alul, a bolygók rá, a rátétek a lapon (0 = átlátszó) */
+            memset(g_screen, 0, SCR_N);
+            g_pgl.rot = rot; g_pgl.vis = vis;
+            memcpy(g_pgl.cam, cam, sizeof cam); memcpy(g_pgl.R, R, sizeof R);
+            g_under = under; g_gl3d = planets_gl;
+        } else planets_render(rot, vis, cam, R);
         if (ttl) blit0(g_screen + 0x7bf, ttl, 200, 200, 0xe);
         if (pan) blit0(g_screen + 0x2d00 * 4, pan, 0x140, 0x140, 0x36);
         if (ch) {
@@ -2072,6 +2395,7 @@ static int planet_screen(int def)
         frame_step(now);
     }
     free(ttl); free(pan); free(ch); free(font);
+    g_under = NULL; g_gl3d = NULL;
     cls(); flip();
     sfx_stop_all();
     return res;
@@ -2629,7 +2953,7 @@ static int tour_bracket(int ia)
     (void)any_key();
     while (!res && !g_quit) {
         if (state == 0) {
-            prog += 1.0f / 40.0f;
+            prog += 0.25f / 30.0f;      /* 0x1aaec: local_4c += 0.25 (0x90a6f) képkockánként 30-ig (0x90a67): 120 képkocka, egyenletes */
             if (prog >= 1) { prog = 1; state = 1; }
             g_tscroll = start + (target - start) * prog;
         } else if (any_key() || getenv("FX_DOSFE_TOURAUTO")) res = 1;     /* a teszt nem vár gombra */
@@ -2870,6 +3194,10 @@ int dosfe_run(int result, DosFeFight *out)
             g_state = 0xd;
             cls(); flip();
             play_video("fight/video/credits.brp", 0, 1, 0x3c);
+            break;
+        case 0x29:                          /* teszt: a bolygóképernyő (FX_DOSFE_PLANET = a kijelölt bolygó, 0..8) */
+            planet_screen(getenv("FX_DOSFE_PLANET") ? atoi(getenv("FX_DOSFE_PLANET")) : 0);
+            g_state = 0xd;
             break;
         case 0x24:                          /* teszt: a harcos-ismertető (FX_DOSFE_FIGHTER) */
             info_screen(getenv("FX_DOSFE_FIGHTER") ? atoi(getenv("FX_DOSFE_FIGHTER")) : 1);

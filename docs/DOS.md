@@ -24,16 +24,16 @@ A Turbo repó `turbo` néven távoli tárolóként van beállítva, a közös gi
 | Palettabankok | `BANKn` = 16·(n−1) | 10 + 16·(n−1) | `g_bank0` |
 | Háttér | `pic%d.cmp`: RAW kép („mhwanh”, 32 B fejléc: BE szélesség, magasság, színszám) + 768 B RGB paletta + 640×200 | 640×200 nyers | `dos_pic_split` |
 | HUD | `boutgfx/<név>.cmp` nyers képek, a méretük és a helyük a kódban, 320×200-as képernyőre | `boutgfx/*.pix` | `draw_hud_dos`, `ui_load_bout_dos` |
-| Menük | 2D képernyők (`front/*.cmp`, `fighters/planets*`) | 3D szkript-VM | **hiányzik** (`fe3d*` nem használható) |
+| Menük | 2D képernyők (`front/*.cmp`, `fighters/planets*`) | 3D szkript-VM | kész: `src/dosfe.c` (szoftveres 320×200, az eredeti állapotgép); a `fe3d*` nem használható |
 | Fejkövetés | `0x26d79`: harc közben a koponya (14. csont) az X-tengely körül többletforgást kap: (az ellenfél mellkasa − a sajátja) magasság · 28,64 fok; lefelé kétszeres (kivéve a földön, 0x15. bájt & 0x3f = 3), legfeljebb −20 fok; a mozdulat 0x19. bájtjának 0x20 bitje kikapcsolja. Az alkalmazás: `0x2d5xx` (a csont X-forgásához adva) | nincs | kész: `fight_head_turn`, `ani_bone_matrix_x`, `Pose.head` |
 | Sprite-effektek | nincsenek (`sfx/*.slb` nincs), így nincs teleport sem: a harcosok a kör elejétől látszanak | | kimarad (`g_tele = 0`) |
 | Kör eleji kamera | `0x2a77f`: a `0x99f5b` táblából (forgás, szög a függőlegestől, távolság, sebesség) az 1. körben a 0. vagy 1. (felülről, 30 egység magasról), a többiben a 2–6. közül véletlenül; innen ereszkedik a megszokott nézetbe | a Turbóban a teleport takarja | kész: `camera_step` (`s_intro`), a port `ease` függvényével (lépésenként a különbség / sebesség) |
-| Videók (`.brp`) | BRPP 1-es verzió | 2-es verzió | nincs ellenőrizve |
+| Videók (`.brp`) | BRPP 1-es verzió | 2-es verzió | kész (`video.c`: PAL8/RLEF/RLED/AVCF/ALCD) |
 | Zene | 31 sáv, Ogg Vorbis (44,1 kHz sztereó); harcban `3·aréna + 1` | 13 sáv, MP3; harcban `aréna + 2` | `music/trackNN.ogg` (libvorbisfile), `tools/copy_dos_music.py` |
 | Harcosok | 9 (`fm1`–`fm9`) + low-poly `fl%d.dat` (4 MB-os mód); a 8-asnak nincs textúrája | 11 + Jerzan | a textúra opcionális |
 | Arénák | 10 (0–9), padló: `floor_h/m/l%d` | 12 | |
 | Megvilágítás | egy irányfény, `attenuation_c` = 1, a mátrixa RotY(35°) · RotX(25°) (`0x2d37f`); harcosanyagok (`0x14eee`): TX ka .45 / kd .35 / ks 0 / power 100 (árnyalótábla, 64 sor), BANK ka .05 / kd .3 / ks .99 / power 20 | felülről jövő irányfény, arénánkénti erősség (`0x4a4470`), más ka/kd/ks | `shade_of`, a fény a `render`-ben (`g_dos`); a fény y-komponensének előjele (a forgatás iránya) képről választva (`g_dos_ly`), `FX_LIGHTDIR=x,y,z` felülírja |
-| Egyéb | `weapons/weapon01-04.dat`, `fonts/`, `front/colmap.tab`, `front/planets.tab` | | nincs feldolgozva |
+| Egyéb | `weapons/weapon01-04.dat`, `fonts/`, `front/colmap.tab`, `front/planets.tab` | | használva: `weapons/weapon01-04.dat` (lövedékek), `fonts/grnfont.cmp`; nincs használva: `fonts/hifont.cmp`, `fonts/letters.dat` (a 3D névbeíró betűi), `front/colmap.tab`, `front/planets.tab`, `front/box.dat`, `front/intro.dat/.pix` |
 
 ## A DOS-os FIGHT.EXE visszafejtése
 - `tools/le.py`: LE-betöltő. Az objektumokat a báziscímükre rakja és alkalmazza a fixupokat, így a címek közvetlenül olvashatók.
@@ -52,7 +52,7 @@ A Turbo repó `turbo` néven távoli tárolóként van beállítva, a közös gi
 - Kész (2. lépés): a DOS-os kicsomagoló −1-es eltolása (`cmp_dos_bias`), és a HUD a DOS EXE szerint (lásd lent).
 - Kész (3. lépés): zene Ogg Vorbisból, a harci sáv a DOS EXE szerint (lásd lent, „Zene”).
 - Kész (4. lépés): Ghidra-dekompilálás, a menük állapotgépe, az eredeti főmenü és a meccsek indítása a menüből (`src/dosfe.c`).
-- A harcmotor, az AI, a kamera és a táblák egyelőre a Turbo értékeivel futnak.
+- A harcmotor és az AI a Turbóból öröklött kód; a táblák, a kamera, a lövedékek, a pózeltolás stb. a DOS EXE szerintiek (részletek lent).
 
 ## Teendők (javasolt sorrend)
 1. **Táblák és konstansok** a DOS EXE-ből: reakciók, ütésvonalak, kamera, AI, létra, ugrás, játékfrekvencia (a Turbo 48 Hz-e itt is áll-e).
@@ -71,6 +71,9 @@ A Turbo repó `turbo` néven távoli tárolóként van beállítva, a közös gi
    - `LIMB_SETS`: a DOS-ban nincs ilyen tábla, a mozdulat 0x14. bájtja közvetlenül a támadó testrész (0–15, `0x295a5` / `0x2955c`); a port
      `LIMB_SETS` 0–15. sora pontosan ezt adja (a DOS-os mozdulatokban 16–23 nem fordul elő).
    - AI: a táblák (`AI_RANGE` 0x93840, `AI_MUL` 0x9384c, `AI_ATTACK_P` 0x938c4, `AI_DEFEND_P` 0x938cc, `AI_SIT_W` 0x9391c, `AI_MASH` 0x93927) **azonosak**.
+   - AI: a pontozás, a rand-hívások sorrendje és a ringszél-vizsgálat egyezik a DOS-sal (`0x11dc9` think, `0x116fa` choose, `0x11bfa` defend). DOS-módban javítva: a közeli lövedékre védekezés,
+     dobás közben csak a fordulás marad ki (nem az egész AI), a `prev` az előző hívásból marad. Ismert, nem javított eltérések: a wait/armed/ai_def a DOS-ban közös a két CPU-nak (a port játékosonként);
+     minden AI-hívás elején `srand(timer)` (Watcom LCG; a port közös `rand()`); a threat-szkennelés terminátora `val==0 && ctx==0`; az AI rekordindexet ad vissza, a 0xc9-es op ilyenkor is indul; a kábulás bitje egész mérőt néz.
    - Létratábla: a DOS-os menük saját sorrendje kész (`ladder_init`, `0x1d53e`); a Turbo-féle a DOS-os módban nem fut.
    - Kamera: a DOS-ban több tábla van: `0x99b5d` (6 alapnézet), `0x99c07` (a mozdulatok kamerái, 66 elem: a Turbo 128-as táblájának a 15. elemtől
      kezdődő része, az 1. elemtől: a DOS n. eleme = a Turbo n + 15.; a 0. elem 90 / 87,18 / 3), `0x99f5b` (a kör eleji nézetek, kész). A mozdulat-kamerák kész (`DOS_MOVECAM`, `cam_set_preset`):
@@ -83,7 +86,7 @@ A Turbo repó `turbo` néven távoli tárolóként van beállítva, a közös gi
    torna.
 3. **Színezés**: kész a DOS-os anyagértékekkel és fényiránnyal (lásd az összevető táblát); a csillanás színe (most 127) tipp,
    a fény y-előjele képről választva.
-4. Videók (BRPP 1), low-poly mód, fegyverek (`weapons/`) – megnézni, használja-e az eredeti.
+4. Videók, low-poly mód, fegyverek: kész.
 
 ## HUD (fsupport.c, kész)
 A képek betöltője `0x137bd` (beolvasás + kicsomagolás, méret nélkül). A kirajzoló `0x13a48(cél, forrás, szélesség, sorhossz, magasság)`:
@@ -179,10 +182,11 @@ A nem használt képekhez (DRAW, SUDDEATH, CONTINUE) a megfelelő játékmenet-�
   (`0x2ff11`). A kör elején nincs lövedék (`0x2fd05`).
 - Siren elnyelése: az `0xdb` esemény (ENERGY2) élesíti (`absorb_armed`, a mozdulatindítás törli); élesen a lövedék elnyelődik: nem sebez, a fajtáját
   megjegyzi (`absorb_kind`, `0x9840e`), és egy lépésig az ellenfél "állása" 7 az átmenetek feltételeinél (`0x9840a`, `ost_override`). Az ENERGY5
-  (fajta f0) a megjegyzett fajtát lövi vissza. A bemenettel az ENERGY1-et nem sikerült elérni (az átmenetek sorrendje a BACK KICK-et adja), ezért az elnyelést
-  csak erőltetett éleszéssel teszteltem (`FORCE_ARM=0` a szimulátorban); a visszalövés (ENERGY5) nincs végigpróbálva.
-- Közelítések: a lövedék sebessége tickenként állandó (az eredeti a képkockaidővel szorozza); az irány a harcos arca, a modell +Y tengelye néz előre;
-  a találat nem használja a végtag-dobozok söprését; a CPU nem kerüli ki a lövedéket.
+  (fajta f0) a megjegyzett fajtát lövi vissza. Az ENERGY1 bemenettel az eredeti átmenettáblák szerint sem érhető el: a RETREAT-ből a `0x2600` (hátra + le + rúgás) a megelőző DUCK (`0x0400`) mögött áll, a KICK-ből a BACK KICK (`0x2202`) mögött (a KICK sora 7. kockánál); a REL4-ből csak ENERGY után jön. A CPU-s próbáknál (6 vs 7, 6 seed) a Siren sem választotta. Valószínűleg az eredeti halott/ritka ága, nem port-hiba, ezért az elnyelést
+  csak erőltetett éleszéssel teszteltem (`FORCE_ARM=0` a szimulátorban); a teljes lánc végigpróbálva (Siren az 1. játékos, a szimulátorban `FORCE_MOVE="50:307"` kényszeríti az ENERGY1-et, a 2. játékos Ashraf tűzgolyója `FORCE_SEQ2="70:02:6,77:11:3"`): elnyelés (ENERGY2, nincs sebzés) → ENERGY3 → ENERGY5, a visszalőtt tűzgolyó eltalálja az ellenfelet (5 sebzés).
+- A lövedék lépése az eredetiben `0x982f6` · (`0x95baf[sebesség]` / `0x95bc7`); a két érték azonos, így a lépés a kihagyott képkockák száma (≥1), a portban tickenként 1: pontos.
+- Közelítések: az irány a harcos arca, a modell +Y tengelye néz előre;
+  a találat nem használja a végtag-dobozok söprését; a CPU a közeli lövedékre védekezik (blokk, `weapon_near` = `0xb859e`).
 - Teszt: szimulátor `FORCE_SEQ="61:02:6,68:11:3" FX_WPNTRACE=1 V=1 ./fs <játék> 7 2 400 7` (Ashraf), a Magnonhoz `61:02:6,68:21:2,72:20:3`, a Venamhoz
   `61:02:6,68:11:2,72:10:3`; `FORCE_SEQ2` a 2. játékosnak. Kép: `FX_SEQ="180:02:6,187:11:3" FX_WPNSTOP=10 fxfighter <játék> --demo --p1 7 --p2 2 --arena 7 --ticks 900 --screenshot x.ppm`.
 
@@ -279,8 +283,8 @@ A képernyők blokkoló ciklusok, mint az eredetiben; a meccs idejére a vezérl
 | 0xf | beállítások | `0x22dda` | kész a BOUT OPTIONS, a DETAIL LEVELS és a KEYBOARD; a JOYSTICK nincs (lásd lent) |
 | 0x14 | 1 játékos: CD 3; harcosválasztó (`0x241ef`, `select1p.cmp` + `f%d.brp`), ellenfelek sorrendje `0x1d53e` = 7, 6, 2, 5, 3, 8, 4, 1, 9; meccs előtt bolygóképernyő (`0x236d8` / `0x16f11`, 3D); aréna = az ellenfélé; győzelem után `px%d.brp`, 8 győzelem után `win.brp` + `pxan.brp` → 0x20; vereség: folytatás (`0x2c680`), `lose.brp` | | kész: választó, bolygóképernyő (az ellenfél választása), meccs előtti VS-képernyő, sorrend, meccsek, folytatás (4 kredit), a bolygórobbanás- és a záróvideók |
 | 0x15 | két játékos: CD 3; választó `0x24b22` (`select2p.cmp`); meccs után folytatás, statisztika (`0x1c79b`) | | kész: választó (hendikeppel), VS-képernyő, meccs, folytatás, statisztika, utána újra a választó vagy a főmenü |
-| 0x16 | torna: nevezés `0x19ceb` (`register.cmp`), ágrajz `0x1aaec` (`tree.cmp`), rangsor `0x1b4fb` (`tourrank.cmp`) | | hiányzik |
-| 0x20 | befejezés: CD 31, rekord-névbeírás `0x311d8` (3D betűk), `credits.brp` | | a videó kész, a névbeírás hiányzik |
+| 0x16 | torna: nevezés `0x19ceb` (`register.cmp`), ágrajz `0x1aaec` (`tree.cmp`), rangsor `0x1b4fb` (`tourrank.cmp`) | | kész (`tour_*`) |
+| 0x20 | befejezés: CD 31, rekord-névbeírás `0x311d8` (3D betűk), `credits.brp` | | a videó kész, a névbeírás 3D jelenete kész (`dos_name_scene` a `main.c`-ben) |
 
 Egy `0x2d5ae` hívás egy menet; az eredménye 1 = a meccs folytatódik, 2 / 3 = a P1 / P2 **vesztette el** a meccset, −2 = megszakítva.
 Az 1 játékos módban a győzelmek száma `0x96879`, a legyőzöttek bitjei `0x967f0`; a játékos kreditjei `0x9a1de` (4).
@@ -342,10 +346,12 @@ Az 1 játékos módban a győzelmek száma `0x96879`, a legyőzöttek bitjei `0x
 - 14 mp (`0xfeccca` órajel), CD 29-es sáv. A vesztes ütés gombja: folytatás; a rúgás 0,25 mp-cel előrébb hozza a határidőt (0,125 mp-enként);
   Esc vagy a lejárat (a 00 után még egy másodperc): nincs folytatás.
 - A kamera lassan mozog, öt változat (a hívó `rand % 5`-öt ad): `rotn` −0,1 / +0,1 fok lépésenként, `dist` +0,01, vagy a kettő együtt
-  (`0x99b11` rotn, `0x99b15` elev, `0x99b19` dist; állandók `0x915d8`…). A portban a forgás pontos, a távolodás a port kameranagyításán át megy (közelítés).
+  (`0x99b11` rotn, `0x99b15` elev, `0x99b19` dist; állandók `0x915d8`…). A portban a forgás pontos; a távolodás ringből kiesés után (0x41-es nézet) pontos (a nézet célja csúszik), egyébként a port kameranagyításán át megy (közelítés).
 - Egy játékos mód: csak akkor jön, ha a játékosnak van kreditje (`0x9a1de`, induláskor 4); a folytatás egy kreditbe kerül, és ugyanaz az ellenfél jön újra.
   Két játékos módban a kredit nem fogy; folytatás után újra a választó, különben a főmenü jön (mindkét esetben a statisztika után).
-- A portból hiányzik: a vesztes kényszerített fekvő mozdulata (0x40 / 0x41, `0x2a595`).
+- A kamera kezdőnézete (`0x2a77f` → `0x2a595`, a `0x99c07` tábla 12 bájtos sorai): ha a vesztes a 97-es mozdulatban van (RO DEADNESS, ringből kiesett),
+  a 0x41-es (65.) vagy 0x40-es (64.) elem (`0x9a1d7` számláló: 0 → 0x41; a port mindig a 0x41-est veszi), különben a kamerabájt 0x80 bitje (0 = automatikus nézet).
+  A mozdulat-kamerák ezután nem írják felül. Kész (`dcont_start`); a `0x9a1d7` számlálót a port nem követi.
 - Teszt: `FX_DOSCONT=y` (1 mp után folytat) / `n` (azonnal nem), `FX_DCONT_SHOT=<ppm>` képet ment a folytatás alatt.
 
 ### Statisztika (`0x1c79b`, `0x1d789`; kész: `stats_screen` a `dosfe.c`-ben)
@@ -377,8 +383,17 @@ Az 1 játékos módban a győzelmek száma `0x96879`, a legyőzöttek bitjei `0x
 - Rátétek: a `fighters/planetsb.cmp` (640×200) panoráma a −θ-val görgetve, 11 sorral lejjebb (`0x157f5`); `planettl.cmp` cím (63,6),
   `planetpa.cmp` panel (y = 144), arckép a `planetch.cmp`-ből (22,154), célkereszt (144,84); a bolygó leírása a FIGHT.EXE-ből
   (`0x95e7e`, 9 × 256 bájt; a port a „Inferno  :” szöveg alapján keresi meg) a terminálban (29 oszlop, `fonts/grnfont.cmp`, 0xa5 háttér, (67,152)).
-- A port a jelenetet szoftveresen rajzolja a 8 bites képpufferbe (z-puffer, csúcsonkénti fény); a BRender pontos raszterezése és
-  textúrázása (affin, árnyalótábla `front/planets.tab`) helyett közelítés. `FX_NOPLANETS=1` kihagyja a képernyőt.
+- A port a jelenetet szoftveresen rajzolja a 8 bites képpufferbe (z-puffer). Az eredeti szerint: a fény pontfény az origóban (a Nap; a fény-szereplő típusa 0,
+  `attenuation_c` = 1, gyengülés nélkül), a PLANETS1–8 anyag fényezett, simított színrámpa (flags 5: ka 0,55 + kd 0,2 · N·L, a rámpán 16 szín, csúcsonként, a
+  rámpaindex interpolálva); a sarkok normálisa a simítási csoportok szerint (BrModelPrepare: a csúcsot használó, közös csoportú lapok normálisainak összege,
+  a 0-s csoport lapos; ez Kwondo bolygóján, az állomáson számít), a lapok iránya a körüljárásból. A THESUN a `planets.cmp` textúra fény nélkül (a `0x16f11`
+  a flagjeit 0-ra állítja), affin. A `front/planets.tab` (64 × 256 árnyalótábla) a PLANETS és a THESUN anyagé, de a PLANETS anyagot egyik modell sem használja,
+  a THESUN pedig fény nélküli, így nem kell. A `planets4.dat` csak 4,5 MB alatti memóriánál (vagy parancssori kapcsolóval) jön, a port mindig a `planets.dat`-ot tölti.
+  Ami nincs meg: a BRender raszterezőjének pontos szabályai (fixpontos interpoláció, kitöltési szabály). Teszt: `FX_DOSFE_STATE=0x29 FX_DOSFE_PLANET=<0..8>`.
+  Port-bővítés (az alapértelmezés): a bolygók GL-ben, az ablak felbontásában (`planets_gl`): a lap három rétegből áll (`render_page`): alul a panoráma
+  (`g_under`), rá a 3D jelenet, felül a rátétek (a lap 0-s színe átlátszó). A fény és a rámpa ugyanaz, de a szín a rámpán folytonos (a két szomszédos
+  palettaszín keveréke), a Nap textúrája szűrt (mipmap). `FX_SWPLANETS=1`, vagy az indítóban a „Planets in software” jelölőnégyzet (`planet_software=1` az `options.cfg`-ben): az eredeti szerinti szoftveres, 320×200-as raszterezés.
+  `FX_NOPLANETS=1` kihagyja a képernyőt.
 
 ### Beállítások (`0x22dda`; kész: `config_screen` a `dosfe.c`-ben)
 - Főmenü: `front/configmn.cmp` (paletta is), CONFIGURATION (95,4), az öt pont x = 95-nél, y = 50 + 13·i (`0x22bfe`): BOUT OPTIONS,
@@ -442,8 +457,20 @@ Az 1 játékos módban a győzelmek száma `0x96879`, a legyőzöttek bitjei `0x
   A port a `FXFighter/DOS` mappába ment (`hiscores.dat`, `FX_PREFDIR` felülírja).
 - Név: az egy játékos mód befejezésekor (állapot `0x20`, CD 31) a ladder összideje (`0xb8434 + 0xb8438`; a portban a `main.c` a ladder meccseinek
   tickjeit gyűjti, `dosfe_total_pit`) bekerül, ha jobb a 20. helyezettnél. Az eredetiben a 3 betűt egy 3D-s betűkerék (`fonts/letters.dat`, 32 elem:
-  A–Z, `!`, `-`, `*`, szóköz, törlés, vége) forgatásával választja; a port ezt 2D-ben helyettesíti (a kerék elemei vízszintes sorban, a kijelölt villog;
-  bal/jobb léptet, ütés választ; a harmadik betű után kész; Esc: nem kerül be).
+  A–Z, `!`, `-`, `*`, szóköz, törlés, vége) forgatásával választja; a port a kereket valóban 3D-ben rajzolja (`wheel_load` / `wheel_draw` a `dosfe.c`-ben, a bolygók szoftveres raszterezőjével, `tri` 2-es módja):
+  32 betű egy 2,0 sugarú függőleges tengelyű gyűrűn (`0x311d8`: `0x800` = 11,25° lépés, a kiválasztott a 78,75°-nál), a betű előlapja kifelé;
+  a kerék lépésenként 0x800-at fordul (400 / kocka, `0x31841`), a megerősített betű kiugrik (a `0x31841` `0x14` kockás animációja), a kiválasztott fényesebb.
+  A kiosztás az eredeti kódból: a modell sorszáma = a kerék állása mod 32 (0–25 A–Z, 26 `!`, 27 `-`, 28 `*`, 29 szóköz, 30 törlés, 31 vége); bal/jobb léptet,
+  ütés választ; a harmadik betű után kész; Esc: nem kerül be. A színek a font narancs rámpájából jönnek (az eredeti FBANK6/7 a harci paletta elemei).
+  A szoftveres kerék csak tartalék (`FX_NOSCENE=1`, vagy ha a hostnak nincs `scene` visszahívása). Az igazi jelenet a hostban (`DosFeHost.scene` → `dos_name_scene`):
+  a dosfe lapja a 3D kép fölé kerül, a 0-s színe átlátszó. A jelenet az eredeti szerint: a 0-s aréna (`g_arena = 0`, `0x14899`), a győztes harcos az 1. játékos
+  helyén (s = −1; a 2. a 2,0-s helyre kerül, `0xb85a4/a8`, a port nem rajzolja), álló mozdulat (`0x25c1e(0, 0)`); a kamera az 5. alapnézet (`0x2a6fa(0, 5)`,
+  a `0x99b5d` tábla: forgás 18°, szög 78°, távolság 3) a harc kamerájának képletével, a középpont a két harcos között. A BRender-mátrixok
+  (`0x38934` = RotateZ, `0x39c44` = PostTranslate, `0x39b7c` = PostRotateZ): a betű `RotZ(90°) · T(2, 0, 0,6) · RotZ(0x3800 − p · 0x800)`, a gyökér
+  `RotZ(−állás · 0x800)`, így a k. modell a 90° + 11,25° · (k − állás) szögben áll, 0,6 magasan, előlappal kifelé; a kiválasztott mindig a +Y oldalon, a kamera előtt.
+  A betűk anyaga FBANK6/FBANK7 (az aréna palettája). Közelítés: a megerősített betű mozgása (a sugár 0x14 kockán át változik, a port a középpont felé mozdítja),
+  a hangok (az eredeti a `sound/hiscore.fxl` bankot tölti, `0x32a11(2, 1..3)`; a port a menü hangját adja). Teszt: `FX_DOSFE_STATE=0x23 FX_DOSFE_SHOT=x.ppm`
+  (3D jelenetnél az ablak GL képét menti).
 - Teszt: `FX_DOSFE_STATE=0x22` (rekordképernyő; `FX_DOSFE_HI=1`: kétszer, így a második a lista), `0x23` (névbeírás, `FX_DOSFE_TIME` másodperc).
 
 ### Torna (`0x19ceb` és társai; kész, a fa és az eredménylista közelítésekkel)
@@ -462,7 +489,7 @@ Az 1 játékos módban a győzelmek száma `0x96879`, a legyőzöttek bitjei `0x
   scroll −62, 74, 250, 386; egy meccs három doboza: x = 30/110/78, 182/262/214, 342/422/390, y = 110/110/42, az oldal a lejátszott meccsek száma mod 4 szerint),
   rajta az arcképek (`tree_fg.cmp` `0x1aef`, 40 × 32), a harcos neve zárójelben és a játékos neve a terminál betűivel; az eredmény után a nyertes keret pirosra, a vesztes
   szürkére színeződik (a keretek paletta-elemei 0x80–0x8b); a fedőréteg a cím (N. ROUND), az oldalsávok és az alsó sáv a meccs nevével. Az eredetiben gombnyomásig áll.
-  Közelítés: a görgetés tempója (40 képkocka), a 0xaa.. pontos időzítése nincs kiolvasva.
+  A görgetés: egyenletes, 120 képkocka (60 Hz, `0x4da7`): `local_4c` += 0,25 (`0x90a6f`) képkockánként 30-ig (`0x90a67`), a pozíció = kezdet + (cél − kezdet) · `local_4c` / 30. Pontos.
 - Kész: **a végeredmény** (`tour_result`, `0x1b4fb`, `0x1b21e`): 1–2. a döntő, 3–4. a 3–4. meccs, 5–6., 7–8.; soronként a helyezés, az arckép, a név és a három meccs
   (W/L, nyert körök, az ellenfél). Közelítés: a port lapozza a 4 soros oldalakat, az eredeti folyamatosan görget; a háttér a lap tetejének ismételt sávja.
 - Teszt: `FX_DOSFE_STATE=0x16` + `FX_DOSFE_INPUT` (a regisztráció, a választó gombjai), `FX_DOSFE_TOURAUTO=1` nem vár gombra; `FX_DOSFE_STATE=0x27` egy kitalált torna végeredménye

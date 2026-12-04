@@ -25,6 +25,7 @@ typedef struct {
     uint8_t key[2][6];      /* KEYBOARD: játékosonként ATTACK, RETREAT, JUMP, DUCK, PUNCH, KICK (PC scan kód, 0 = nincs) */
     int pause;              /* a szünet gombja */
     int boss;               /* port-bővítés: a 9-es harcos (a főellenség) választható (Fel nyomva tartva a választáskor) */
+    int planetsw;           /* port-beállítás: a bolygók szoftveres (eredeti) raszterezése GL helyett */
 } DosFeCfg;
 
 /* a config() műveletei */
@@ -35,6 +36,14 @@ enum { DOSFE_CFG_GET,        /* a mostani beállítások -> *c */
        DOSFE_CFG_DEFAULT,    /* az alapértékek (0x1fd7f) -> a beállítások és *c */
        DOSFE_CFG_VOLUME };   /* csak a két hangerő alkalmazása (előhallgatás a menüben) */
 
+/* a névbeírás 3D jelenete (0x311d8), a host rajzolja a menü képe alá (lásd DosFeHost.scene) */
+typedef struct {
+    int   fighter;          /* a győztes harcos (1..9) */
+    float cur;              /* a betűkerék állása (betűben, 0..32) */
+    int   sel;              /* a kiválasztott betű (a modell sorszáma, 0..31) */
+    float pop;              /* a megerősített betű kiugrása (1 -> 0) */
+} DosFeScene;
+
 typedef struct {
     const Pac  *pac;
     SDL_Window *win;
@@ -43,6 +52,7 @@ typedef struct {
     int       (*scan)(SDL_Scancode sc);     /* SDL billentyű -> PC (set 1) scan kód, a kiterjesztettek +0x80 */
     void      (*event)(const SDL_Event *e); /* a modul által nem kezelt események (kontroller, teljes képernyő) */
     void      (*config)(DosFeCfg *c, int op);   /* a beállítások olvasása / írása (DOSFE_CFG_*) */
+    void      (*scene)(const DosFeScene *s, int x, int y, int w, int h);   /* a névbeírás 3D jelenete az ablak (x, y, w, h) részén (GL, lent az y = 0); NULL: szoftveres kerék */
 } DosFeHost;
 
 /* egy meccs, amit a menü kér */

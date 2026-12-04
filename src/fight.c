@@ -563,6 +563,15 @@ static void weapon_update(Fight *f, int i)
     }
 }
 
+/* DOS (0xb859e): a lövedék az ellenfél közelében van (0x2fdbd) és még nem ért véget */
+static int weapon_near(const Fight *f, int i)
+{
+    const Weapon *w = &f->wp[i];
+    if (!w->active || w->done) return 0;
+    const Player *v = &f->p[w->victim];
+    return fabsf(w->base[1] + w->off[1] - v->ty) < 1.5f && fabsf(w->base[0] + w->off[0] - v->tx) < 1.5f;
+}
+
 static void weapon_tick(Fight *f)
 {
     if (!f->dos) return;
@@ -902,14 +911,14 @@ static int ai_threat(const Fight *f, int i, int *hi)
 }
 
 /* 0x4256cd: a blocking transition (target kind 2), preferably on the attack's side */
-static int ai_defend(const Fight *f, int i, int threat, int nslots, int ohi, int *slot, int *score)
+static int ai_defend(const Fight *f, int i, int threat, int nslots, int ohi, int *slot, int *score, int wnear)
 {
     const Player *p = &f->p[i], *o = &f->p[i ^ 1];
     int found = -1;
     *slot = 0; *score = 0;
-    if (!(threat != o->frame && threat - o->frame >= 0)) return -1;
+    if (!wnear && !(threat != o->frame && threat - o->frame >= 0)) return -1;     /* DOS: a közeli lövedék kihagyja a két feltételt (0x11bfa) */
     if ((rand() & 15) > AI_DEFEND_P[ai_level(f)]) return -1;
-    if (fabsf(gap(f, i)) >= 2.1f) return -1;
+    if (!wnear && fabsf(gap(f, i)) >= 2.1f) return -1;
     for (int k = p->sp; k - p->sp < 256; k++) {
         const StateRec *r = rec(p, k);
         if (is_term(r)) break;
@@ -963,13 +972,13 @@ static int ai_think(Fight *f, int i)
 {
     Player *p = &f->p[i], *o = &f->p[i ^ 1];
     if (p->ringout || f->winner >= 0 || f->round_age < f->start_delay || CUR(p) != p->ms) return 0;
-    for (int k = 0; k < 2; k++) if ((cur_move(&f->p[k])->stance & 0x3f) == 8) return 0;   /* throw */
+    if (!f->dos) for (int k = 0; k < 2; k++) if ((cur_move(&f->p[k])->stance & 0x3f) == 8) return 0;   /* throw (Turbo) */
     int lv = ai_level(f);
     float d = fabsf(gap(f, i));
     int range = 0;
     while (range < 2 && AI_RANGE[range] <= d) range++;
     int nslots = 6 - 2 * range;
-    if (facing_away(f, i)) {                      /* turn around first (target kind 3) */
+    if (facing_away(f, i) && !(f->dos && (cur_move(p)->stance & 0x3f) == 8)) {   /* turn around first (target kind 3); DOS: not during an own throw (0x11fd8) */
         for (int k = p->sp; k - p->sp < 256; k++) {
             const StateRec *r = rec(p, k);
             if (is_term(r)) break;
@@ -986,15 +995,16 @@ static int ai_think(Fight *f, int i)
         if (!p->ai_armed && !p->ai_wait) { p->ai_wait = 8 - lv; p->ai_armed = 1; }
         if (p->ai_wait) { p->ai_wait--; return 0; }
     }
-    int started = 0, prev = 0;
+    int wnear = f->dos ? weapon_near(f, i ^ 1) : 0;    /* DOS: az ellenfél lövedéke a közelben (0xb859e) */
+    int started = 0, prev = f->dos ? p->ai_prev : 0;   /* DOS: a prev (local_70) inicializálatlan, az előző hívás utolsó értéke marad */
     for (int it = 0; it < 3; it++) {
         int dslot = 0, dscore = 0, didx = -1;
-        if (threat || prev || p->ai_def) didx = ai_defend(f, i, threat, nslots, ohi, &dslot, &dscore);
+        if (threat || wnear || prev || p->ai_def) didx = ai_defend(f, i, threat, nslots, ohi, &dslot, &dscore, wnear);
         if (p->ai_def > 0) p->ai_def--;
         int slot, score, idx = ai_choose(f, i, range, nslots, threat, sit, &slot, &score);
-        prev = idx - p->sp;
+        prev = idx - p->sp; p->ai_prev = prev;
         int bslot = slot, bscore = score > 0 ? score : 0, bidx = idx;
-        if (threat > 0 && bscore < 1000 && (rand() & 15) <= AI_DEFEND_P[lv]) {
+        if ((threat > 0 || wnear) && bscore < 1000 && (rand() & 15) <= AI_DEFEND_P[lv]) {
             bscore = dscore; bslot = dslot; bidx = didx;
             p->ai_def = threat + 1;
         }
@@ -1536,4 +1546,11 @@ void fight_tick(Fight *f)
         }
         if (f->over_timer <= 0) { if (f->hold) f->over_timer = 0; else fight_reset(f); }
     }
+}
+
+/* teszt: mozdulat erőltetése (a szimulátor FORCE_MOVE="tick:mozdulat" változója) */
+void fight_force_move(Fight *f, int i, int m)
+{
+    start_move(f, i, m);
+    process_events(f, i);
 }

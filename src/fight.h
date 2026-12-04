@@ -112,6 +112,7 @@ typedef struct {
     int    cpu;
     int    ai_wait, ai_armed;  /* a5788 / f1604: idle delay (8 - level ticks) in neutral moves */
     int    guard;          /* a8278: current guard op (>= 0xf1), 0 when not blocking */
+    int    ai_prev;            /* DOS: az előző AI-hívás utolsó rekordindexe (0x11dc9 local_70) */
     int    ai_def, ai_def_hi;  /* a5780 / a5784: keep defending this long, side (bit 6) of the attack */
     float  stun;           /* cb3f8: dizzy meter, 0..64 between hits, > 75 after a hit = dazed */
     int    in_react;       /* cb4c8: playing a hit reaction (next hit is a combo hit) */
@@ -196,6 +197,7 @@ void fight_init_player(Player *pl, const MoveSet *ms, const AniSet *own, const A
 void fight_set_arena(Fight *f, const FighterInfo *arena_fi);
 void fight_reset(Fight *f);
 void fight_tick(Fight *f);
+void fight_force_move(Fight *f, int i, int m);        /* teszt: mozdulat erőltetése */
 void fight_weapons_setup(Fight *f);               /* a fid[] alapján: melyik lövedékfájl tartozik a játékosokhoz */                         /* one FIGHT_HZ tick */
 const AniFrame *player_frame(const Player *pl);
 const char *player_move_name(const Player *pl);

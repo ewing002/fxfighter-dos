@@ -18,9 +18,9 @@ nagy része a Turbóból öröklött: a benne lévő `0x4xxxxx` címek a Turbo `
 - **Kész:** a DOS-os menük váza (`src/dosfe.c`: szoftveres 320×200-as képpuffer, az eredeti állapotgép `0x1d915`) és a főmenü (`0x17fd4`).
   Kész a DOS-os videólejátszás is (8 bites BRPP: PAL8/RLEF/RLED/AVCF/ALCD; logók, bevezető, bolygórobbanások, záróvideók) és a két harcosválasztó.
   Kész a folytatás (a harctéren, `dcont_*` a `main.c`-ben) és a két játékos statisztika (`stats_screen`).
-  Kész a bolygóképernyő (3D, szoftveres raszterezés, `planet_screen`) és a meccs előtti VS-képernyő (`vs_screen`).
+  Kész a bolygóképernyő (3D, GL-ben, `planets_gl`; `FX_SWPLANETS=1`: szoftveres raszterezés, `planet_screen`) és a meccs előtti VS-képernyő (`vs_screen`).
   Kész a beállítások képernyő (`config_screen`: BOUT OPTIONS, DETAIL LEVELS, KEYBOARD; a JOYSTICK az analóg kalibrálás, SDL-kontrollerrel értelmetlen; a DOS-os build a `FXFighter/DOS` mappába ment).
-  Kész a rekordtábla (`hiscore_screen`) és a névbeírás (2D-s helyettesítő, az eredeti 3D-s betűkerék helyett).
+  Kész a rekordtábla (`hiscore_screen`) és a névbeírás (3D jelenet: 0-s aréna, a győztes harcos, a `letters.dat` betűkereke, `dos_name_scene`).
   Kész a harcos-ismertető (`info_screen`).
   Kész a torna (`tour_register`, `tour_bracket`, `tour_advance`, `tour_result`: regisztráció, párosítás, fa, meccsek, végeredmény).
   Kész a DETAIL LOW (low-poly `fl%d.dat`), a SCREEN WIDE (sávos nézet, F6) és az AUTOSAVE STATS (`statinfo.dat`).

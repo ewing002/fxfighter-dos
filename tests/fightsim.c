@@ -72,6 +72,7 @@ int main(int argc, char **argv)
                 q = *e == ',' ? e + 1 : e; if (*e != ',') break;
             }
         }
+        if (getenv("FORCE_MOVE")) { int ft = atoi(getenv("FORCE_MOVE")), fm = atoi(strchr(getenv("FORCE_MOVE"), ':') + 1); if (t == ft) fight_force_move(&f, 0, fm); }   /* teszt: "tick:mozdulat" az 1. játékosnak */
         if (getenv("FORCE_ARM")) f.p[atoi(getenv("FORCE_ARM"))].absorb_armed = 1;   /* teszt: elnyelő állás (op 0xdb) erőltetése */
         fight_tick(&f);
         if (getenv("FORCE_IN") && t > 55 && t < 130) printf("%d %-22s mode %d jt %.2f z %.2f s %.2f vel %.2f\n", t, player_move_name(&f.p[0]), f.p[0].mode, f.p[0].jt, f.p[0].z, f.p[0].s, f.p[0].vel);
