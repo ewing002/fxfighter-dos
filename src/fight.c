@@ -74,6 +74,7 @@ int fighter_info_load(FighterInfo *fi, const uint8_t *src, size_t n)
     fi->jump_v = rdf32le(d + 0x6c); fi->jump_g = rdf32le(d + 0x70); fi->jump_s = rdf32le(d + 0x74);
     for (int k = 0; k < 6; k++) fi->body_r[k] = rdf32le(d + 0x78 + 4 * k);
     for (int k = 0; k < 16; k++) fi->part_r[k] = (float)d[0x88 + k] / 256.0f;
+    if (usz >= 0xa0) { fi->wdmg = d[0x98]; fi->wrad = rdf32le(d + 0x9c); }
     if (usz >= 0x144)
         for (int j = 0; j < 18; j++) {
             fi->fa_type[j] = d[0xa0 + j]; fi->fa_speed[j] = rdf32le(d + 0xb4 + 4 * j); fi->fa_limit[j] = rdf32le(d + 0xfc + 4 * j);
@@ -306,6 +307,7 @@ static void start_move_t(Fight *f, int i, int m, int owner)
     p->move = m;
     p->sp = ms->moves[m].state;
     p->cont_hit = 0;
+    p->absorb_armed = 0;                           /* a4938 = 0 (0x25c1e) */
     p->solid = 1;
     if (p->have_prev_box) { p->have_prev_box = 0; memset(&p->prev_raw, 0, sizeof p->prev_raw); }
     p->ev_lock = 0;                                /* cb540 */
@@ -379,7 +381,7 @@ static int boxes_overlap(const HitBox *a, const HitBox *b)       /* FUN_00448b84
     return 1;
 }
 
-static int hit_test(Fight *f, int i, int damage, int dir)
+static int hit_test_ex(Fight *f, int i, int damage, int dir, const HitBox *wbox)
 {
     Player *a = &f->p[i];
     if (f->hit_pending[i] || f->p[i ^ 1].ringout) return 0;
@@ -387,15 +389,18 @@ static int hit_test(Fight *f, int i, int damage, int dir)
     int set = md->limbs < 24 ? md->limbs : 0;
     HitBox box, b;
     memset(&box, 0, sizeof box);
-    for (int k = 1; k <= LIMB_SETS[set][0] && k < 17; k++) {
+    if (wbox) box = *wbox;                         /* DOS lövedék (DAT_000b85a2 != 0): a lövedék doboza a végtagoké helyett */
+    else for (int k = 1; k <= LIMB_SETS[set][0] && k < 17; k++) {
         part_box(f, i, LIMB_SETS[set][k], &b);
         if (k == 1) box = b; else box_merge(&box, &b);
     }
     /* swept test: merged with the unmerged box of the previous check of this move (a8268 / aa4c0).
      * The store is only written from the second check on and StartMove zeroes it, so the second
      * check of a move is merged with a zero box - kept as the original does it. */
-    if (a->have_prev_box) { HitBox prev = a->prev_raw; a->prev_raw = box; box_merge(&box, &prev); }
-    a->have_prev_box = 1;
+    if (!wbox) {
+        if (a->have_prev_box) { HitBox prev = a->prev_raw; a->prev_raw = box; box_merge(&box, &prev); }
+        a->have_prev_box = 1;
+    }
     if (getenv("FX_BOXTRACE")) {                   /* teszt: a támadó doboza és mindkét harcos testrészei a vizsgálat pillanatában */
         fprintf(stderr, "CHECK P%d %s fr %d limbs %d box x %.2f..%.2f y %.2f..%.2f z %.2f..%.2f\n", i + 1, md->name, a->frame, md->limbs,
                 box.mn[0], box.mx[0], box.mn[1], box.mx[1], box.mn[2], box.mx[2]);
@@ -450,6 +455,8 @@ static int hit_test(Fight *f, int i, int damage, int dir)
     return 0;
 }
 
+static int hit_test(Fight *f, int i, int damage, int dir) { return hit_test_ex(f, i, damage, dir, NULL); }
+
 /* damage factors (0x446690, set before every round): the attacker's "attack" times the victim's
  * "defence" (0x4c73c0 / 0x4c72d0). A CPU fighter gets both from the difficulty (0x4a5738 /
  * 0x4a5758), two humans the handicap as attack (0x4a4030); a human against the CPU 1.0 / 1.0 */
@@ -473,6 +480,116 @@ static float def_mul(const Fight *f, int i) { return f->p[i].cpu ? CPU_DEF[ai_le
 static int damage_of(const Fight *f, int i, int op)
 {
     return (int)((float)op * atk_mul(f, i) * def_mul(f, i ^ 1));
+}
+
+/* ================================================================== */
+/*  DOS lövedékek (fweapon: 0x2fa5b..0x30d17)                          */
+/*  A lövedék a mozdulat 0xd3 eseményére indul (a mozdulat 0x18-as     */
+/*  bájtja a fajta, 0xf0..0xf4), a kéz csontjából, a harcos arca felé; */
+/*  tickenként halad, és az ellenfél testrészeivel ugyanazzal a        */
+/*  találatvizsgálóval ütközik, mint a végtagok (0x298af).             */
+/* ================================================================== */
+static const uint8_t WEAPON_OF[10] = { 0, 1, 0, 2, 0, 3, 0, 4, 0, 0 };   /* 0x9a239: harcos -> WEAPON0n.DAT */
+
+void fight_weapons_setup(Fight *f)
+{
+    for (int i = 0; i < 2; i++) {
+        int src = f->fid[i] == 6 ? i ^ 1 : i;     /* Siren (6) az ellenfele lövedékét használja (0x2fb55) */
+        int id = f->fid[src];
+        f->wnum[i] = (id >= 0 && id < 10) ? WEAPON_OF[id] : 0;
+    }
+}
+
+static void weapon_box(const Weapon *w, float r, HitBox *b)
+{
+    for (int k = 0; k < 3; k++) {
+        b->c[k] = w->base[k] + w->off[k];
+        b->mn[k] = b->c[k] - r; b->mx[k] = b->c[k] + r;
+    }
+}
+
+static void weapon_launch(Fight *f, int i, int kind, int cond)
+{
+    static const uint8_t TYPE[5]  = { 0, 1, 0, 2, 0 };                 /* 0x30539: a fajta -> frissítő függvény (0x9a22a) */
+    static const float   SPEED[5] = { 0.1f, 0.05f, 0.05f, 1.5f, 1.5f };
+    static const float   MAXD[5]  = { 4.0f, 6.0f, 6.0f, 6.0f, 6.0f };
+    static const uint8_t STATE[5] = { 2, 1, 2, 2, 2 };
+    if (kind < 0xf0 || kind > 0xf4 || !f->wnum[i]) return;
+    Weapon *w = &f->wp[i];
+    if (w->active) return;
+    Player *p = &f->p[i];
+    int k = kind - 0xf0;
+    memset(w, 0, sizeof *w);
+    fight_joint(f, i, cur_move(p)->limbs & 15, w->base);
+    float a = look_yaw(f, i);
+    w->fx = sinf(a); w->fy = -cosf(a);
+    w->kind = kind; w->type = TYPE[k]; w->speed = SPEED[k]; w->maxd = MAXD[k];
+    w->victim = i ^ 1;
+    w->dir = (cond >> 6) & 3;
+    w->dmg = p->fi && p->fi->wdmg ? p->fi->wdmg : 8;
+    w->active = STATE[k];
+    if (getenv("FX_WPNTRACE")) fprintf(stderr, "WEAPON LAUNCH P%d kind %x at (%.2f,%.2f,%.2f) dir (%.2f,%.2f) round_age %d\n", i + 1, kind, w->base[0], w->base[1], w->base[2], w->fx, w->fy, f->round_age);
+}
+
+/* a 0x2ffda + a frissítő függvények (0x3067c, 0x308db, 0x30af6): egy tick */
+static void weapon_update(Fight *f, int i)
+{
+    Weapon *w = &f->wp[i];
+    if (!w->active) return;
+    if (w->done) { w->active = 0; w->done = 0; return; }       /* 0x2ffda: a lezárult lövedék eltűnik */
+    Player *v = &f->p[w->victim];
+    if (fabsf(w->base[1] + w->off[1] - v->ty) < 1.5f && fabsf(w->base[0] + w->off[0] - v->tx) < 1.5f) {   /* 0x2fdbd */
+        HitBox box;
+        weapon_box(w, f->p[i].fi && f->p[i].fi->wrad > 0 ? f->p[i].fi->wrad : 0.1445f, &box);
+        if (hit_test_ex(f, i, damage_of(f, i, w->dmg), w->dir, &box)) w->done++;
+        if (getenv("FX_WPNTRACE")) fprintf(stderr, "WEAPON P%d kind %x t %.2f near victim, hit=%d\n", i + 1, w->kind, w->t, w->done);
+    }
+    const float DEG = 0.017453293f;
+    if (w->type == 2) {                            /* 0x30af6: ív, 20 fokos kilövés */
+        const float TH = 0.3490658503988659f;
+        w->t += 0.0625f;
+        float horiz = w->speed * cosf(TH) * w->t;
+        w->off[0] = w->fx * horiz; w->off[1] = w->fy * horiz;
+        w->off[2] = w->speed * sinf(TH) * w->t - w->t * w->t * 0.2943f;
+        if (w->off[2] < -1.0f) { w->done++; }
+    } else {
+        w->t += w->speed;
+        w->off[0] = w->fx * w->t; w->off[1] = w->fy * w->t;
+        if (w->type == 0) {                        /* 0x3067c: lebeg és forog a haladás tengelye körül */
+            w->phase += 5.0f; w->spin += 15.0f;
+            w->off[2] = sinf(w->phase * DEG) / 20.0f;
+        } else { w->spin -= 13.0f; w->off[2] = 0; }   /* 0x308db: a csillag forog */
+        if (w->t > w->maxd) w->done++;
+    }
+}
+
+static void weapon_tick(Fight *f)
+{
+    if (!f->dos) return;
+    if (f->wp[0].active && f->wp[1].active) {      /* 0x2ff11: két lövedék kioltja egymást */
+        HitBox a, b;
+        weapon_box(&f->wp[0], 0.25f, &a); weapon_box(&f->wp[1], 0.25f, &b);
+        if (boxes_overlap(&a, &b)) { f->wp[0].done++; f->wp[1].done++; }
+    }
+    weapon_update(f, 0);
+    weapon_update(f, 1);
+}
+
+/* 0x2836a: az elnyelő állású harcos (Siren, op 0xdb) elnyeli az ellenfél lövedékét */
+static void weapon_absorb(Fight *f, int i)
+{
+    Player *p = &f->p[i];
+    Weapon *w = &f->wp[i ^ 1];
+    if (!p->absorb_armed || !w->active) return;
+    HitBox box;
+    weapon_box(w, f->p[i ^ 1].fi && f->p[i ^ 1].fi->wrad > 0 ? f->p[i ^ 1].fi->wrad : 0.1445f, &box);
+    if (hit_test_ex(f, i ^ 1, damage_of(f, i ^ 1, w->dmg), w->dir, &box)) {
+        f->hit_pending[i ^ 1] = 0;                 /* az elnyelt lövedék nem sebez */
+        f->absorb_kind[i] = w->kind;
+        w->active = 0; w->done = 0;
+        p->absorb_armed = 0;
+        p->ost_override = 7;
+    }
 }
 
 /* ================================================================== */
@@ -517,6 +634,15 @@ static void process_events(Fight *f, int i)
             else if (op >= 100 && op < 150) { p->frame = r->fr; p->health -= (int)op - 100; f->cam_shake = 1; }   /* also shakes the camera */
             else if (op >= 150 && op < 200) { p->frame = r->fr; p->health -= (int)op - 150; }
             else if (op >= 0xd0 && op <= 0xd2) set_mode_from_op(f, i, op, 0);
+            else if (op == 0xd3 && f->dos) {             /* lövedék indítása (0x30539): a fajta a mozdulat 0x18-as bájtja */
+                int kind = cur_move(p)->sound;
+                if (kind >= 0xf0) {
+                    p->frame = r->fr;                    /* a kéz helye az esemény képkockáján */
+                    if (kind == 0xf0 && f->absorb_kind[i]) { kind = f->absorb_kind[i]; f->absorb_kind[i] = 0; }
+                    weapon_launch(f, i, kind, r->cond);
+                }
+            }
+            else if (op == 0xdb && f->dos) p->absorb_armed = 1;
             else if (op >= 0xcc && op <= 0xce) {      /* break free: enough input changes so far */
                 int need = p->fi ? p->fi->mash[op - 0xcc] : 25;
                 if (op == 0xcc) need /= 2;
@@ -553,7 +679,8 @@ static int input_transitions(Fight *f, int i)
     unsigned in = p->in & 0x3f, word = ((in ^ (p->prev_in & 0x3f)) | (in << 8)) & 0xffff;
     if (p->pend) word |= p->pend | (p->pend << 8);   /* port: a buffered press counts as just pressed */
     unsigned ctx = ctx_bits(f, i);
-    int ost = opp_stance(f, i);
+    int ost = p->ost_override ? p->ost_override : opp_stance(f, i);
+    p->ost_override = 0;                           /* az elnyelés után egyszer él (DAT_0009840a) */
     for (int k = p->sp, guard = 0; guard < 256; k++, guard++) {
         const StateRec *r = rec(p, k);
         if (is_term(r)) break;
@@ -1254,6 +1381,7 @@ void fight_reset(Fight *f)
     memset(f->acombo_t, 0, sizeof f->acombo_t); memset(f->acombo_slide, 0, sizeof f->acombo_slide);
     memset(f->acombo_phase, 0, sizeof f->acombo_phase);
     memset(f->best_combo, 0, sizeof f->best_combo);
+    memset(f->wp, 0, sizeof f->wp); f->absorb_kind[0] = f->absorb_kind[1] = 0;   /* 0x2fd05: a kör elején nincs lövedék */
     f->ox = 0; f->oy = 0; f->ang = 1.5707963f;      /* line along world +Y, a8280/4 = -1 / +1 */
     if (f->ring_half <= 0) f->ring_half = 5.04f;
     for (int i = 0; i < 2; i++) {
@@ -1271,7 +1399,7 @@ void fight_reset(Fight *f)
         p->radius = 0.3f;
         p->ringout = 0; p->vz = 0; p->floor_h = 0; p->have_prev_box = 0;
         p->stun = 0; p->combo = 0; p->mash = 0; p->in_react = 0; p->pend = 0; p->pend_t = 0;
-        p->pelvis_out = 0;
+        p->pelvis_out = 0; p->absorb_armed = 0; p->ost_override = 0;
         f->hit_pending[i] = 0;
     }
     for (int i = 0; i < 2; i++) start_move(f, i, MOVE_STAND);
@@ -1328,11 +1456,17 @@ void fight_tick(Fight *f)
             /* 0x44176b calls the AI again only when the new move's first record fires at frame 0 */
             if (p->cpu ? rec(p, p->sp)->fr == 0 && ai_think(f, i) : input_transitions(f, i)) process_events(f, i);
         }
+        if (f->dos) weapon_absorb(f, i);
         p->prev_in = p->in;
     }
     resolve_hit(f, 0);
     resolve_hit(f, 1);
-    if (f->dos) { combo_tick(f, 0); combo_tick(f, 1); }
+    if (f->dos) {
+        weapon_tick(f);                            /* 0x2fd66: a lövedékek léptetése és találata */
+        resolve_hit(f, 0);
+        resolve_hit(f, 1);
+        combo_tick(f, 0); combo_tick(f, 1);
+    }
 
     /* advance animation + root motion (0x445f16) */
     for (int i = 0; i < 2; i++) {

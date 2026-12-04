@@ -24,6 +24,7 @@ typedef struct {
     int wide;               /* SCREEN: 0 = FULL, 1 = WIDE */
     uint8_t key[2][6];      /* KEYBOARD: játékosonként ATTACK, RETREAT, JUMP, DUCK, PUNCH, KICK (PC scan kód, 0 = nincs) */
     int pause;              /* a szünet gombja */
+    int boss;               /* port-bővítés: a 9-es harcos (a főellenség) választható (Fel nyomva tartva a választáskor) */
 } DosFeCfg;
 
 /* a config() műveletei */

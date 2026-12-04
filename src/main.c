@@ -125,8 +125,8 @@ static int  g_bank0_front;                      /* sound bank 0 holds frontend.f
 
 /* ---- options (saved in the user's preferences folder) ---- */
 typedef struct { int fullscreen, vsync, music, sfx, rounds, round_secs, ringouts, rumble, difficulty, hc[2], speed, ring_guard, input_buffer, det[7], quick_cont, challenger,
-                 autosave, lod[2], wide, widefill, bankmatch, bankscale, banktex, texdump, texhd; } Config;    /* DOS: a statisztika mentése, modell-részletesség (DETAIL), SCREEN WIDE */
-static Config g_cfg = { 0, 1, 6, 9, 3, 60, 1, 1, 4, { 3, 3 }, 1, 1, 4, { 1, 1, 1, 1, 2, 2, 1 }, 0, 1, 0, { 1, 1 }, 0, 1, 1, 100, 1, 0, 1 };   /* difficulty: CPU level 0..7 (0x4a587c); hc: handicap
+                 autosave, lod[2], wide, widefill, bankmatch, bankscale, banktex, texdump, texhd, boss; } Config;    /* DOS: a statisztika mentése, modell-részletesség (DETAIL), SCREEN WIDE */
+static Config g_cfg = { 0, 1, 6, 9, 3, 60, 1, 1, 4, { 3, 3 }, 1, 1, 4, { 1, 1, 1, 1, 2, 2, 1 }, 0, 1, 0, { 1, 1 }, 0, 1, 1, 100, 1, 0, 1, 0 };   /* difficulty: CPU level 0..7 (0x4a587c); hc: handicap
                                                                  * 0..7 (0x4a5878, shown 1..8; the original's default is 2) */
 /* game speed 1..3 (0x4a5899): PIT ticks per fight frame from 0x4a1cf0 (24850, 19880, 17890),
  * i.e. 48, 60 and 66.7 Hz */
@@ -414,15 +414,17 @@ static int arena_load(Arena *a, int id)
     /* floor detail (0x41bfd0): 0 no floor model at all, 1 floor_m%x (the same plain ring for every arena),
      * 2 floor_h%x (the full scenery); the texture floor_%c%x.cmp falls back to the h one */
     a->detail = g_cfg.det[5] < 0 ? 0 : g_cfg.det[5] > 2 ? 2 : g_cfg.det[5];
-    if (a->detail) {
-        d = getf(a->detail == 1 ? "fight/floors/floor_m%x.dat" : "fight/floors/floor_h%x.dat", id, &sz);
+    /* DOS (0x2d4a5 / 0x26a40: floor_%c%d, a betű a "lmh" sztring a részletesség szerint): a 0 fokozat nem "nincs padló",
+     * hanem a floor_l%d.dat, egy egyszerű lapos ring (a textúra a floor_h-é, mert floor_l%d.cmp nincs) */
+    if (a->detail || g_dos) {
+        d = getf(a->detail == 0 ? "fight/floors/floor_l%x.dat" : a->detail == 1 ? "fight/floors/floor_m%x.dat" : "fight/floors/floor_h%x.dat", id, &sz);
         if (!d) d = getf("fight/floors/floor_h%x.dat", id, &sz);
         if (d) a->nparts = model_load_all(d, sz, a->parts, MAX_PARTS);
         if (a->detail == 1 && getf("fight/floors/floor_m%x.cmp", id, NULL))
             a->floor_tex = load_cmp_tex("fight/floors/floor_m%x.cmp", id, 256, a->pal);
         else a->floor_tex = load_cmp_tex("fight/floors/floor_h%x.cmp", id, 256, a->pal);
     }
-    g_fight.no_floor = a->detail == 0;
+    g_fight.no_floor = a->detail == 0 && !g_dos;     /* DOS-on mindig van padlómodell: a leesés és a ringszél működik */
     if (dos_bg) {
         size_t np; const uint8_t *px = dos_pic_split(dos_bg, dos_usz, NULL, &np);
         { char nm[64]; snprintf(nm, sizeof nm, "fight/bgrounds/pic%x.cmp", id); a->bg_tex = tex_indexed(nm, px, 640, (int)(np / 640), a->pal); }
@@ -1084,6 +1086,37 @@ static void dump_all_textures(void)
     printf("textures exported: %d (%stextures_dump)\n", nfiles, g_pac_dir);
 }
 
+/* DOS lövedékek: fight/weapons/weapon0n.dat (egy rész), a mozgást a fight.c adja (Weapon) */
+static Model g_wmodel[5];
+static int   g_wmodel_state[5];                   /* 0: nincs betöltve, 1: kész, -1: hiányzik */
+static const Model *weapon_model(int n)
+{
+    if (n < 1 || n > 4) return NULL;
+    if (!g_wmodel_state[n]) {
+        size_t sz; const uint8_t *d = getf("fight/weapons/weapon%02d.dat", n, &sz);
+        Model m[4];
+        g_wmodel_state[n] = (d && model_load_all(d, sz, m, 4) > 0) ? 1 : -1;
+        if (g_wmodel_state[n] > 0) g_wmodel[n] = m[0];
+    }
+    return g_wmodel_state[n] > 0 ? &g_wmodel[n] : NULL;
+}
+
+static void draw_weapons(void)
+{
+    for (int i = 0; i < 2; i++) {
+        const Weapon *w = &g_fight.wp[i];
+        if (!w->active || w->kind == 0xf4) continue;                      /* 0xf4: a modell láthatatlan (méret 0) */
+        const Model *m = weapon_model(g_fight.wnum[i]);
+        if (!m) continue;
+        glPushMatrix();
+        glTranslatef(w->base[0] + w->off[0], w->base[1] + w->off[1], w->base[2] + w->off[2]);
+        glRotatef(atan2f(-w->fx, w->fy) * 57.29578f, 0, 0, 1);            /* a modell +Y tengelye a haladás iránya */
+        if (w->type == 1) glRotatef(w->spin, 1, 0, 0); else if (w->type == 0) glRotatef(w->spin, 0, 1, 0);
+        draw_model(m, 0, 0);
+        glPopMatrix();
+    }
+}
+
 static void draw_fighter(const Fighter *f, Pose p)
 {
     if (!f->nparts || !p.fr) return;
@@ -1518,6 +1551,7 @@ static void render(int w, int h)
         g_draw_mode = (g_cfg.det[2 * i] ? DM_TEX : 0) | (g_cfg.det[2 * i + 1] ? DM_SMOOTH : 0);
         draw_fighter(&g_f[i], i ? p1 : p0);
     }
+    if (g_game && g_dos) { g_draw_mode = DM_SMOOTH; draw_weapons(); }
     if (g_game) sprfx_draw(g_eye, g_cdir);          /* sparks, blood, special effects (.slb) */
     g_draw_mode = DM_TEX;
     glDisable(GL_LIGHTING);
@@ -1601,6 +1635,7 @@ static void restart_fight(void)
         fight_init_player(&g_fight.p[i], &g_f[i].moves, &g_f[i].anim, &g_generic, &g_f[i].fi);
     }
     fight_set_arena(&g_fight, &g_arena.fi);
+    g_fight.fid[0] = g_f[0].id; g_fight.fid[1] = g_f[1].id; fight_weapons_setup(&g_fight);   /* DOS: a lövedékfájlok */
     g_fight.land_half = g_arena.land_half;
     g_fight.ringouts = g_ringouts;
     g_fight.dos = g_dos;
@@ -1847,6 +1882,7 @@ static void cfg_load(void)
         else if (!strcmp(k, "bank_tex")) g_cfg.banktex = v != 0;
         else if (!strcmp(k, "tex_dump")) g_cfg.texdump = v != 0;
         else if (!strcmp(k, "tex_hd")) g_cfg.texhd = v != 0;
+        else if (!strcmp(k, "boss_playable")) g_cfg.boss = v != 0;
         else if (!strcmp(k, "bank_scale")) g_cfg.bankscale = v < 20 ? 20 : v > 150 ? 150 : v;
         else if (!strcmp(k, "pause_key")) g_pause_key = v;
         else if (!strcmp(k, "ring_guard")) g_cfg.ring_guard = v != 0;
@@ -1877,7 +1913,7 @@ static void cfg_save(void)
     fprintf(f, "quick_continue=%d\n", g_cfg.quick_cont);
     fprintf(f, "challenger=%d\n", g_cfg.challenger);
     fprintf(f, "pause_key=%d\n", g_pause_key);
-    fprintf(f, "autosave_stats=%d\nmodel_detail1=%d\nmodel_detail2=%d\nwide_screen=%d\nwide_fill=%d\nbank_match=%d\nbank_scale=%d\nbank_tex=%d\ntex_dump=%d\ntex_hd=%d\n", g_cfg.autosave, g_cfg.lod[0], g_cfg.lod[1], g_cfg.wide, g_cfg.widefill, g_cfg.bankmatch, g_cfg.bankscale, g_cfg.banktex, g_cfg.texdump, g_cfg.texhd);
+    fprintf(f, "autosave_stats=%d\nmodel_detail1=%d\nmodel_detail2=%d\nwide_screen=%d\nwide_fill=%d\nbank_match=%d\nbank_scale=%d\nbank_tex=%d\ntex_dump=%d\ntex_hd=%d\nboss_playable=%d\n", g_cfg.autosave, g_cfg.lod[0], g_cfg.lod[1], g_cfg.wide, g_cfg.widefill, g_cfg.bankmatch, g_cfg.bankscale, g_cfg.banktex, g_cfg.texdump, g_cfg.texhd, g_cfg.boss);
     for (int i = 0; i < 12; i++) fprintf(f, "key%d=%d\n", i + 1, g_keys[i]);
     fclose(f);
 }
@@ -2792,7 +2828,7 @@ static void dos_fe_config(DosFeCfg *c, int op)
         g_cfg.round_secs = 60; g_cfg.rounds = 5; g_cfg.difficulty = 4; g_cfg.speed = 1; g_cfg.autosave = 0;
         g_cfg.sfx = idx_to_vol(6); g_cfg.music = idx_to_vol(7);
         for (int i = 0; i < 4; i++) g_cfg.det[i] = 1;
-        g_cfg.det[4] = 1; g_cfg.det[5] = 2; g_cfg.lod[0] = g_cfg.lod[1] = 1; g_cfg.wide = 0; g_cfg.widefill = 1; g_cfg.bankmatch = 1; g_cfg.bankscale = 100; g_cfg.banktex = 1; g_cfg.texdump = 0; g_cfg.texhd = 1;
+        g_cfg.det[4] = 1; g_cfg.det[5] = 2; g_cfg.lod[0] = g_cfg.lod[1] = 1; g_cfg.wide = 0; g_cfg.widefill = 1; g_cfg.bankmatch = 1; g_cfg.bankscale = 100; g_cfg.banktex = 1; g_cfg.texdump = 0; g_cfg.texhd = 1; g_cfg.boss = 0;
         { static const uint8_t DK[12] = { 0x2e, 0x2d, 0x1e, 0x2c, 0x2f, 0x10, 0x31, 0x32, 0x26, 0x33, 0x30, 0x19 };
           memcpy(g_keys, DK, sizeof DK); g_pause_key = 0x58; keys_apply(); }
         cfg_apply();
@@ -2808,7 +2844,7 @@ static void dos_fe_config(DosFeCfg *c, int op)
         for (int p = 0; p < 2; p++) { c->tex[p] = g_cfg.det[2 * p] != 0; c->shade[p] = g_cfg.det[2 * p + 1] != 0; c->lod[p] = g_cfg.lod[p]; }
         c->floor = g_cfg.det[4]; c->floordet = g_cfg.det[5]; c->wide = g_cfg.wide;
         for (int p = 0; p < 2; p++) for (int j = 0; j < 6; j++) c->key[p][j] = g_keys[6 * p + j];
-        c->pause = g_pause_key;
+        c->pause = g_pause_key; c->boss = g_cfg.boss;
         return;
     }
     if (op == DOSFE_CFG_VOLUME) {
@@ -2826,7 +2862,7 @@ static void dos_fe_config(DosFeCfg *c, int op)
     for (int p = 0; p < 2; p++) { g_cfg.det[2 * p] = c->tex[p]; g_cfg.det[2 * p + 1] = c->shade[p]; g_cfg.lod[p] = c->lod[p]; }
     g_cfg.det[4] = c->floor; g_cfg.det[5] = c->floordet; g_cfg.wide = c->wide;
     for (int p = 0; p < 2; p++) for (int j = 0; j < 6; j++) g_keys[6 * p + j] = c->key[p][j];
-    g_pause_key = c->pause;
+    g_pause_key = c->pause; g_cfg.boss = c->boss;
     cfg_apply();
     if (op == DOSFE_CFG_SAVE) cfg_save();
 }
@@ -3752,7 +3788,17 @@ int main(int argc, char **argv)
                 g_fight.p[0].cpu = 0;
                 if (t % 6 == 0) g_fight.p[0].in = (unsigned)rand() & 0x3f;
             }
+            if (getenv("FX_SEQ")) {          /* teszt: "tick:hexbemenet:hossz,..." az 1. játékosnak, a 2. áll */
+                g_fight.p[0].cpu = 0; g_fight.p[1].cpu = 0; g_fight.p[0].in = 0; g_fight.p[1].in = 0;
+                for (const char *q = getenv("FX_SEQ"); q && *q; ) {
+                    char *e; long t0 = strtol(q, &e, 10); unsigned v = 0; long len = 1;
+                    if (*e == ':') { v = (unsigned)strtoul(e + 1, &e, 16); if (*e == ':') len = strtol(e + 1, &e, 10); }
+                    if (t >= t0 && t < t0 + len) g_fight.p[0].in |= v;
+                    q = *e == ',' ? e + 1 : e; if (*e != ',') break;
+                }
+            }
             fight_tick(&g_fight); match_tick(); camera_step(0); fx_tick(); g_fight.nsnd = 0;
+            { static int wstop; if (getenv("FX_WPNSTOP") && (g_fight.wp[0].active || g_fight.wp[1].active) && ++wstop >= atoi(getenv("FX_WPNSTOP"))) break; }   /* teszt: kép N tickkel az első lövedék indítása után */
             { static int cshown; if (getenv("FX_COMBOSTOP") && (g_fight.acombo_shown[0] > 0 || g_fight.acombo_shown[1] > 0) && ++cshown >= atoi(getenv("FX_COMBOSTOP"))) break; }
             { static int after; if (getenv("FX_CAMSTOP") && g_cm_p2set && ++after >= atoi(getenv("FX_CAMSTOP"))) break; }   /* teszt: kép a 2. harcos mozdulat-kamerája után */
             if (getenv("FX_STUCK"))       /* teszt: egy harcos sokáig ugyanabban az állapotban (mozdulat, rekord, képkocka) */

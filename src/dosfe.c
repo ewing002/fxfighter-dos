@@ -582,6 +582,7 @@ typedef struct {
     uint8_t  ok;                            /* 0x97d42: választott */
     uint8_t  doorsnd;                       /* 0x97e35 */
     uint8_t  moving;                        /* local_24 */
+    uint8_t  boss;                          /* port-bővítés: a 9-es harcost választotta (Fel nyomva tartva) */
     unsigned in;                            /* 0x97d3a */
     unsigned pend;                          /* az eddig be nem dolgozott gombnyomások (az eredeti gyűrűpuffere) */
     uint32_t hc_t;                          /* 0xa4874: a hendikep állításának ismétlése */
@@ -706,6 +707,24 @@ static void sel_begin(const char *image)
     sfx_bank_load(1, "select");
 }
 
+/* port-bővítés (boss_playable): ha be van kapcsolva, a választáskor Fel nyomva tartva a 9-es harcos (a főellenség) a választás */
+static int boss_enabled(void)
+{
+    DosFeCfg c;
+    if (!H.config) return 0;
+    memset(&c, 0, sizeof c);
+    H.config(&c, DOSFE_CFG_GET);
+    return c.boss;
+}
+
+static void boss_pick(SelP *s, unsigned held)
+{
+    if (!s->ok || s->boss || !(held & IN_UP) || !boss_enabled()) return;
+    s->boss = 1;
+    vid_close(&s->vid);
+    vid_open(&s->vid, "fight/video/f9.brp");       /* a 9-es harcos ajtó-videója megvan az adatok között (az eredetiben nem használt) */
+}
+
 /* 0x241ef: visszaad 0-t, ha a játékos választott (g_fighter[0]), 1-et, ha Esc-kel kilépett */
 static int select_1p(void)
 {
@@ -749,6 +768,7 @@ static int select_1p(void)
         if (!s->ok) {
             if (s->cur == s->target) {
                 s->ok = (uint8_t)sel_input(0, now);
+                boss_pick(s, merged_input());
                 if (s->ok && s->door < 4) s->door = 4;
                 if (s->cur == s->target && s->moving) {
                     s->moving = 0;
@@ -764,10 +784,10 @@ static int select_1p(void)
         sel_video(0, now, 0x80);
         if (s->vid.pix) rect_copy(0x58, 0x19, s->vid.pix, s->vid.w, s->vid.h);
         sel_doors(0, g_step, secs, 1);
-        const char *nm = g_names[(s->cur / 0x28 + 2) % 8 + 1];
+        const char *nm = g_names[s->boss ? 9 : (s->cur / 0x28 + 2) % 8 + 1];
         clear_rect(g_screen + 0x2d7, 0x52, 0xe);
         text_draw(0x7f - (text_width(nm) >> 1), 2, nm, 0);
-        blit0(g_screen + 0xc5d0, marker, 0x28, 0x140, 0x24);
+        if (!s->boss) blit0(g_screen + 0xc5d0, marker, 0x28, 0x140, 0x24);   /* a 9-es harcos nincs a portrésoron */
         secs = (int32_t)(deadline - now) / (int)PIT_SEC;
         if (secs < 0) {
             secs = 0;
@@ -785,7 +805,7 @@ static int select_1p(void)
     g_acc = keep_acc;
     cls(); flip();
     vid_close(&s->vid);
-    if (s->ok) g_fighter[0] = (s->cur / 0x28 + 2) % 8 + 1;
+    if (s->ok) g_fighter[0] = s->boss ? 9 : (s->cur / 0x28 + 2) % 8 + 1;
     sfx_stop_all();
     return ret;
 }
@@ -831,6 +851,7 @@ static int select_2p(void)
             if (!s->ok) {
                 if (s->cur == s->target) {
                     s->ok = (uint8_t)sel_input(p, now);
+                    boss_pick(s, raw_input(p));
                     if (s->ok && s->door < 4) s->door = 4;
                     if (s->cur == s->target && s->moving) {
                         s->moving = 0;
@@ -847,14 +868,14 @@ static int select_2p(void)
             if (s->vid.pix) rect_copy(VX[p], 0x32, s->vid.pix, s->vid.w, s->vid.h);
             sel_doors(p, g_step, secs, 2);
         }
-        const char *nm = g_names[(S[0].cur / 0x28 + 1) % 8 + 1];
+        const char *nm = g_names[S[0].boss ? 9 : (S[0].cur / 0x28 + 1) % 8 + 1];
         clear_rect(g_screen + 0xb913, 0x52, 0xe);
         text_draw(0x3b - (text_width(nm) >> 1), 0x94, nm, 0);
-        nm = g_names[(S[1].cur / 0x28 + 6) % 8 + 1];
+        nm = g_names[S[1].boss ? 9 : (S[1].cur / 0x28 + 6) % 8 + 1];
         clear_rect(g_screen + 0xb9db, 0x52, 0xe);
         text_draw(0x103 - (text_width(nm) >> 1), 0x94, nm, 0);
-        blit0(g_screen + 0x168, marker, 0x28, 0x140, 0x24);
-        blit0(g_screen + 0xc670, marker + 0x2d00, 0x28, 0x140, 0x24);
+        if (!S[0].boss) blit0(g_screen + 0x168, marker, 0x28, 0x140, 0x24);
+        if (!S[1].boss) blit0(g_screen + 0xc670, marker + 0x2d00, 0x28, 0x140, 0x24);
         secs = (int32_t)(deadline - now) / (int)PIT_SEC;
         if (secs < 0) {
             secs = 0;
@@ -877,8 +898,8 @@ static int select_2p(void)
     g_acc = keep_acc;
     cls(); flip();
     vid_close(&S[1].vid); vid_close(&S[0].vid);
-    if (S[0].ok) g_fighter[0] = (S[0].cur / 0x28 + 1) % 8 + 1;
-    if (S[1].ok) g_fighter[1] = (S[1].cur / 0x28 + 6) % 8 + 1;
+    if (S[0].ok) g_fighter[0] = S[0].boss ? 9 : (S[0].cur / 0x28 + 1) % 8 + 1;
+    if (S[1].ok) g_fighter[1] = S[1].boss ? 9 : (S[1].cur / 0x28 + 6) % 8 + 1;
     sfx_stop_all();
     return ret;
 }
@@ -1756,7 +1777,7 @@ static void vs_screen(void)
     names_load();
     pal_from(g_work, 0x100); pal_apply();
     Vid8 v[2] = { { 0 }, { 0 } };
-    for (int p = 0; p < 2; p++) vid_open(&v[p], SEL_VIDEO[(g_fighter[p] - 1) % 9 & 7]);
+    for (int p = 0; p < 2; p++) if (g_fighter[p] != 9) vid_open(&v[p], SEL_VIDEO[(g_fighter[p] - 1) % 9 & 7]);   /* a 9-esnek nincs VS-videója: üres ablak */
     music_play(0);
     memcpy(g_screen, g_work + 800, 0x3e30 * 4);
     for (int p = 0; p < 2; p++) {
@@ -1771,6 +1792,7 @@ static void vs_screen(void)
         if ((int32_t)(fe_time() - end) >= 0) done = 1;
         if (menu_key() || any_key()) done = 1;
         for (int p = 0; p < 2; p++) {
+            if (g_fighter[p] == 9) continue;
             if (!vid_frame(&v[p], p * 0x40 + 0x80)) { vid_rewind(&v[p]); vid_frame(&v[p], p * 0x40 + 0x80); }
             if (v[p].pix) rect_copy(p ? 0xba : 0x36, 0x28, v[p].pix, v[p].w, v[p].h);
         }

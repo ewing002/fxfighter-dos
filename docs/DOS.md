@@ -158,6 +158,40 @@ A nem használt képekhez (DRAW, SUDDEATH, CONTINUE) a megfelelő játékmenet-�
 - Teszt: `FX_KO=1 FX_LIETRACE=1 fxfighter --demo --arena 1 --p1 1 --p2 2 --ticks -200 --screenshot x.ppm` részenként kiírja a legalacsonyabb
   csúcs magasságát a legyőzött harcosnál (`FX_KO`: a kép a KO után, nem csak kieséskor készül).
 
+## Játszható főellenség (port-bővítés: `boss_playable`)
+- A 9-es harcos (Rygil, az egyjátékos mód utolsó ellenfele) teljes adat (modell, textúra, mozdulatok, `f9.brp` videó), de a választón csak 8 portré van.
+  A `boss_playable` kapcsoló (launcher: „Playable boss”; alapból ki) bekapcsolva a választáskor a Fel gombot nyomva tartva (és ütés / rúgás) a 9-es
+  harcos a választás: a név (RYGIL) és az ajtó-videó (`f9.brp`) átvált, a kijelölő keret eltűnik. Egy és két játékos módban is működik.
+- A VS-képernyőn a 9-eshez nincs saját videó, ott az ablak üres marad (a név látszik); az egyjátékos módban a létra végén a saját fogja magát (tükörharc, `f9b.cmp`).
+- Teszt: `FX_DOSFE_STATE=0x14 FX_DOSFE_INPUT="30:P1UP 30:P1PUNCH" FX_DOSFE_FRAMES=110 FX_DOSFE_SHOT=x.ppm` a `boss_playable=1` beállítással.
+
+## Lövedékek (kész: `weapon_*` a `fight.c`-ben, `draw_weapons` a `main.c`-ben)
+- Kik lőnek: Magnon `LAVA BREATH` (B, F+K, majd még egy K; fegyver 1), Venam `VENAM SPIT` (B, F+P, majd P; 2), Kiko `THROW STAR` (B, F+P; 3),
+  Ashraf `FIRE BALL` (B, F+P; 4), Siren `ENERGY*` az ellenfele fegyverét (a 6-os harcos a másik játékos fájlját kapja, `0x2fb55`). Jake, Sheba,
+  Cyben és a 9-es harcos nem lő. A GameFAQs- és pixcom-útmutatók ugyanezeket írják (Fireball, Throwing Star, Fire Breath, Acid Spit).
+- Indítás: a mozdulat `0xd3` eseménye (`0x30539`); a lövedék fajtája a mozdulat fejlécének 0x18-as bájtja (`0xf0..0xf4`), a kiindulás a
+  fejléc 0x14-es bájtja szerinti csont (kéz, Magnonnál a fej). Fajtánként (típus, sebesség tick/egység, hatótáv): f0 lehelet/energia (0, 0,1, 4,0),
+  f1 csillag (1, 0,05, 6,0), f2 tűzgolyó (0, 0,05, 6,0), f3 köpés (2, ív 1,5, 20°-os kilövés, y = v·sin·t − 0,2943·t², vége z < −1),
+  f4 láthatatlan (nincs ilyen mozdulat). A 0-s típus 5°/tick fázissal lebeg (±0,05) és 15°/tick-kel forog, az 1-es −13°/tick-kel forog.
+- Találat (`0x2ffda`): ha a lövedék az ellenfél medencéjétől 1,5-en belül van (x és y külön), a lövedék doboza (fél oldal `fi+0x9c` = 0,1445) a
+  végtagok helyett kerül a közös találatvizsgálóba (`hit_test_ex`); a sebzés `fi+0x98` (8, a 9-es harcosnál 30) a szokásos támadó- és
+  védekező szorzókkal; az irány a `0xd3` rekord cond-jának felső két bitje. Találat után a lövedék eltűnik. Két lövedék (0,25-ös dobozok) kioltja egymást
+  (`0x2ff11`). A kör elején nincs lövedék (`0x2fd05`).
+- Siren elnyelése: az `0xdb` esemény (ENERGY2) élesíti (`absorb_armed`, a mozdulatindítás törli); élesen a lövedék elnyelődik: nem sebez, a fajtáját
+  megjegyzi (`absorb_kind`, `0x9840e`), és egy lépésig az ellenfél "állása" 7 az átmenetek feltételeinél (`0x9840a`, `ost_override`). Az ENERGY5
+  (fajta f0) a megjegyzett fajtát lövi vissza. A bemenettel az ENERGY1-et nem sikerült elérni (az átmenetek sorrendje a BACK KICK-et adja), ezért az elnyelést
+  csak erőltetett éleszéssel teszteltem (`FORCE_ARM=0` a szimulátorban); a visszalövés (ENERGY5) nincs végigpróbálva.
+- Közelítések: a lövedék sebessége tickenként állandó (az eredeti a képkockaidővel szorozza); az irány a harcos arca, a modell +Y tengelye néz előre;
+  a találat nem használja a végtag-dobozok söprését; a CPU nem kerüli ki a lövedéket.
+- Teszt: szimulátor `FORCE_SEQ="61:02:6,68:11:3" FX_WPNTRACE=1 V=1 ./fs <játék> 7 2 400 7` (Ashraf), a Magnonhoz `61:02:6,68:21:2,72:20:3`, a Venamhoz
+  `61:02:6,68:11:2,72:10:3`; `FORCE_SEQ2` a 2. játékosnak. Kép: `FX_SEQ="180:02:6,187:11:3" FX_WPNSTOP=10 fxfighter <játék> --demo --p1 7 --p2 2 --arena 7 --ticks 900 --screenshot x.ppm`.
+
+## FLOOR DETAIL LOW = floor_l (kész)
+- Az eredetiben a padlófájl neve `floor_%c%d` (`0x26a40`, `0x2d4a5`), a betű az `lmh` sztring (`0x13d58`) a részletesség szerint. A LOW (0) tehát
+  a `floor_l%d.dat`: egy egyszerű, lapos ring (18 lap, ±5,1; a 6-os pályán 40 lap, ±7,6), a textúra a `floor_h%d.cmp` (floor_l%d.cmp nincs).
+- A port a Turbótól örökölte a „0 = nincs padlómodell” szabályt (nincs leesés, a távolság 8,0-ra szorítva), ezért a LOW egyszínű felületet
+  mutatott. DOS-on a menüben nincs „nincs padló” lehetőség: a 0 fokozat is betölti a `floor_l`-t, és a `no_floor` nem kapcsol be (`arena_load`).
+
 ## A póz 2 képkockával a számláló előtt jár (kész; GitHub #1)
 - Hiba: Jake hátra + rúgása (RETREAT → `ROUND HOUSE KICK`, 130) nem talált. A találatvizsgálat a 22. képkockán fut, a láb viszont a klip
   24–25. képkockáján megy át az ellenfél fején; a 22.-en még 0,45-tel oldalt van.

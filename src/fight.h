@@ -55,6 +55,20 @@ int  moveset_load(MoveSet *ms, const uint8_t *hdr, size_t hsz, const uint8_t *st
 void moveset_free(MoveSet *ms);
 
 /* fighters/fi%d.cmp: RLE + every byte +1. Fighter AND arena parameters (arena n uses fi%n). */
+/* DOS: egy lövedék (az eredeti 0xb8524 + játékos * 0x3c; indítás 0x301bb, frissítés 0x3067c / 0x308db / 0x30af6) */
+typedef struct {
+    int    active;          /* b859c: 0 szabad, különben az indítási állapot (1 / 2) */
+    int    done;            /* b85a0: vége, a következő frissítésnél eltűnik */
+    int    kind;            /* 0xf0..0xf4: a mozdulat fejlécének 0x18-as bájtja */
+    int    type;            /* 0: egyenes + lebegés (lehelet, tűzgolyó), 1: egyenes + forgás (csillag), 2: ív (köpés) */
+    float  base[3];         /* az indítás helye: a kéz (a mozdulat 0x14-es bájtja) csontjának világbeli pontja */
+    float  off[3];          /* az elmozdulás az indítás helyétől */
+    float  fx, fy;          /* a haladás iránya a padlón (egység) */
+    float  t, maxd, speed;
+    float  spin, phase;     /* a forgás szöge, a lebegés fázisa (fok) */
+    int    victim, dir, dmg;
+} Weapon;
+
 typedef struct {
     char  name[16], arena[16];
     float fall_depth;        /* 0x4c  floor height outside the ring (16.16)  */
@@ -69,6 +83,8 @@ typedef struct {
     uint8_t fa_type[18];     /* 0xa0  bit 0x80: stop at the limit; low 7 bits: 1 move x, 2 z, 3/4/5 turn x/y/z, else y */
     float fa_speed[18];      /* 0xb4  per tick (units, or degrees for the turns) */
     float fa_limit[18];      /* 0xfc  |accumulated| >= |limit|: back to the start */
+    int   wdmg;              /* DOS 0x98: a lövedék sebzése (a harcos fi-jében) */
+    float wrad;              /* DOS 0x9c: a lövedék találati dobozának fél oldala */
 } FighterInfo;
 
 int fighter_info_load(FighterInfo *fi, const uint8_t *cmp, size_t size);
@@ -110,6 +126,8 @@ typedef struct {
     float  jt, z;          /* jump time / height offset */
     float  radius;         /* cb530: smoothed body radius */
     int    solid;          /* a8260 */
+    int    absorb_armed;   /* a4938: op 0xdb állítja, a mozdulatindítás törli (Siren elnyelő állása) */
+    int    ost_override;   /* DAT_0009840a: elnyelés után egy lépésig az ellenfél "állása" 7 az átmenetek feltételeinél */
     int    land_snap;      /* ticks after a jump landed: ground() puts the feet on the floor at once */
     int    ringout;        /* fell out of the ring */
     float  vz;             /* vertical speed while falling out of the ring */
@@ -157,6 +175,10 @@ typedef struct {
     /* pending hits produced during event processing */
     int    hit_pending[2], hit_damage[2], hit_zone[2], hit_dir[2];
     int    hit_react[2];   /* DOS: a találat kiválasztott reakciója (fdetect.c a találat pillanatában választ) */
+    Weapon wp[2];          /* DOS: a játékosok lövedékei (egy-egy) */
+    int    fid[2];         /* a harcosok sorszáma (a main állítja): a lövedékfájl számához */
+    int    wnum[2];        /* a lövedékfájl száma (WEAPON0n.DAT), 0 = nincs; Siren az ellenfele lövedékét kapja */
+    int    absorb_kind[2]; /* DAT_0009840e: a legutóbb elnyelt lövedék fajtája (Siren ENERGY mozdulata ezt lövi ki) */
     int    dos;            /* a DOS-os FIGHT.EXE szabályai (találat-táblák az áldozat mozdulatának osztálya szerint, combo-jelző) */
     /* DOS kombószámláló (a támadónként): 0xb818c = a jelenlegi kombó találatai az első után, 0xb8194 = a kijelzett (lezárult) kombó,
      * 0xb8174 = a kijelzés hossza (100 tick), 0xa4372 = a csúszás helye, 0xa43c4 = a fázis (0 be, 1 megáll, 2 ki, 3 kész) */
@@ -173,7 +195,8 @@ void fight_init_player(Player *pl, const MoveSet *ms, const AniSet *own, const A
                        const FighterInfo *fi);
 void fight_set_arena(Fight *f, const FighterInfo *arena_fi);
 void fight_reset(Fight *f);
-void fight_tick(Fight *f);                         /* one FIGHT_HZ tick */
+void fight_tick(Fight *f);
+void fight_weapons_setup(Fight *f);               /* a fid[] alapján: melyik lövedékfájl tartozik a játékosokhoz */                         /* one FIGHT_HZ tick */
 const AniFrame *player_frame(const Player *pl);
 const char *player_move_name(const Player *pl);
 int player_move_cam(const Player *pl);

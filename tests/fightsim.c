@@ -42,6 +42,7 @@ int main(int argc, char **argv)
     }
     d = getf("fight/fighters/fi%d.cmp", arena, &sz); fighter_info_load(&afi, d, sz);
     fight_set_arena(&f, &afi);
+    f.fid[0] = id[0]; f.fid[1] = id[1]; fight_weapons_setup(&f);
     f.ringouts = 1;
     f.dos = getenv("DOS") ? atoi(getenv("DOS")) : !pac_get(&pac, "fight/boutgfx/material.mat", NULL);   /* DOS-os adatok: DOS-os szabályok */
     f.ring_guard = getenv("RING_GUARD") != NULL;               /* port option: no stepping out */
@@ -62,6 +63,16 @@ int main(int argc, char **argv)
                 q = *e == ',' ? e + 1 : e; if (*e != ',') break;
             }
         }
+        if (getenv("FORCE_SEQ2")) {         /* ugyanaz a 2. játékosnak */
+            f.p[1].cpu = 0; f.p[1].in = 0;
+            for (const char *q = getenv("FORCE_SEQ2"); q && *q; ) {
+                char *e; long t0 = strtol(q, &e, 10); unsigned v = 0; long len = 1;
+                if (*e == ':') { v = (unsigned)strtoul(e + 1, &e, 16); if (*e == ':') len = strtol(e + 1, &e, 10); }
+                if (t >= t0 && t < t0 + len) f.p[1].in |= v;
+                q = *e == ',' ? e + 1 : e; if (*e != ',') break;
+            }
+        }
+        if (getenv("FORCE_ARM")) f.p[atoi(getenv("FORCE_ARM"))].absorb_armed = 1;   /* teszt: elnyelő állás (op 0xdb) erőltetése */
         fight_tick(&f);
         if (getenv("FORCE_IN") && t > 55 && t < 130) printf("%d %-22s mode %d jt %.2f z %.2f s %.2f vel %.2f\n", t, player_move_name(&f.p[0]), f.p[0].mode, f.p[0].jt, f.p[0].z, f.p[0].s, f.p[0].vel);
         if (getenv("JOINT")) {              /* teszt: az 1. játékos egy testrészének helye tickenként */

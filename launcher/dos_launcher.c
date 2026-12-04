@@ -45,7 +45,7 @@ static const struct { const char *k; int v; } DEFAULTS[] = {
     { "fullscreen", 0 }, { "vsync", 1 }, { "music", 6 }, { "sfx", 9 }, { "ringouts", 1 }, { "rumble", 1 },
     { "difficulty", 4 }, { "handicap1", 4 }, { "handicap2", 4 }, { "speed", 1 }, { "ring_guard", 1 },
     { "challenger", 1 }, { "quick_continue", 0 }, { "autosave_stats", 0 },
-    { "model_detail1", 1 }, { "model_detail2", 1 }, { "wide_screen", 0 }, { "wide_fill", 1 }, { "bank_match", 1 }, { "bank_tex", 1 }, { "tex_dump", 0 }, { "tex_hd", 1 },
+    { "model_detail1", 1 }, { "model_detail2", 1 }, { "wide_screen", 0 }, { "wide_fill", 1 }, { "bank_match", 1 }, { "bank_tex", 1 }, { "tex_dump", 0 }, { "tex_hd", 1 }, { "boss_playable", 0 },
 };
 #define NDEF ((int)(sizeof DEFAULTS / sizeof DEFAULTS[0]))
 
@@ -103,7 +103,7 @@ static int cfg_save(void)
 /* felület                                                                                          */
 /* ---------------------------------------------------------------------------------------------- */
 enum {
-    ID_FULL = 100, ID_VSYNC, ID_WIDE, ID_AUTOSAVE, ID_MDL1, ID_MDL2, ID_WIDEFILL, ID_BANKMATCH, ID_BANKTEX, ID_TEXDUMP, ID_TEXHD,
+    ID_FULL = 100, ID_VSYNC, ID_WIDE, ID_AUTOSAVE, ID_MDL1, ID_MDL2, ID_WIDEFILL, ID_BANKMATCH, ID_BANKTEX, ID_TEXDUMP, ID_TEXHD, ID_BOSS,
     ID_RINGOUTS, ID_RINGGUARD, ID_RUMBLE, ID_CHALLENGER, ID_QUICK,
     ID_MUSIC, ID_SFX, ID_MUSICV, ID_SFXV,
     ID_DIFF, ID_SPEED, ID_HC1, ID_HC2,
@@ -204,6 +204,7 @@ static void ui_from_cfg(void)
     set_check(ID_BANKTEX, cget("bank_tex"));
     set_check(ID_TEXDUMP, cget("tex_dump"));
     set_check(ID_TEXHD, cget("tex_hd"));
+    set_check(ID_BOSS, cget("boss_playable"));
     set_check(ID_AUTOSAVE, cget("autosave_stats"));
     set_check(ID_MDL1, cget("model_detail1"));
     set_check(ID_MDL2, cget("model_detail2"));
@@ -232,6 +233,7 @@ static void cfg_from_ui(void)
     kv_set("bank_tex", get_check(ID_BANKTEX));
     kv_set("tex_dump", get_check(ID_TEXDUMP));
     kv_set("tex_hd", get_check(ID_TEXHD));
+    kv_set("boss_playable", get_check(ID_BOSS));
     kv_set("autosave_stats", get_check(ID_AUTOSAVE));
     kv_set("model_detail1", get_check(ID_MDL1));
     kv_set("model_detail2", get_check(ID_MDL2));
@@ -347,20 +349,21 @@ static void build_ui(void)
     check(L"Quick continue", 280, y + 118, 250, ID_QUICK);
 
     y = 310;
-    mk(L"BUTTON", L"Other", BS_GROUPBOX, 10, y, 510, 104, 0);
+    mk(L"BUTTON", L"Other", BS_GROUPBOX, 10, y, 510, 128, 0);
     check(L"Auto-save statistics", 22, y + 22, 250, ID_AUTOSAVE);
     check(L"WIDE: fill window, no bars (F7)", 280, y + 22, 235, ID_WIDEFILL);
     check(L"Detailed model: P1", 22, y + 44, 230, ID_MDL1);
     check(L"Detailed model: P2", 280, y + 44, 230, ID_MDL2);
     check(L"Skin in sheet + replacements (textures\\)", 22, y + 66, 250, ID_TEXHD);
     check(L"Export textures (textures_dump\\)", 280, y + 66, 235, ID_TEXDUMP);
+    check(L"Playable boss (hold Up when choosing)", 22, y + 90, 480, ID_BOSS);
 
-    mk(L"STATIC", L"", SS_LEFT, 10, 424, 510, 20, ID_GAMEINFO);
-    mk(L"STATIC", L"", SS_LEFT, 10, 448, 510, 20, ID_STATUS);
-    mk(L"BUTTON", L"Save", BS_PUSHBUTTON | WS_TABSTOP, 10, 476, 110, 28, ID_SAVE);
-    mk(L"BUTTON", L"Defaults", BS_PUSHBUTTON | WS_TABSTOP, 130, 476, 110, 28, ID_RESET);
-    mk(L"BUTTON", L"Play", BS_DEFPUSHBUTTON | WS_TABSTOP, 330, 476, 110, 28, ID_PLAY);
-    mk(L"BUTTON", L"Close", BS_PUSHBUTTON | WS_TABSTOP, 450, 476, 70, 28, ID_CLOSE);
+    mk(L"STATIC", L"", SS_LEFT, 10, 448, 510, 20, ID_GAMEINFO);
+    mk(L"STATIC", L"", SS_LEFT, 10, 472, 510, 20, ID_STATUS);
+    mk(L"BUTTON", L"Save", BS_PUSHBUTTON | WS_TABSTOP, 10, 500, 110, 28, ID_SAVE);
+    mk(L"BUTTON", L"Defaults", BS_PUSHBUTTON | WS_TABSTOP, 130, 500, 110, 28, ID_RESET);
+    mk(L"BUTTON", L"Play", BS_DEFPUSHBUTTON | WS_TABSTOP, 330, 500, 110, 28, ID_PLAY);
+    mk(L"BUTTON", L"Close", BS_PUSHBUTTON | WS_TABSTOP, 450, 500, 70, 28, ID_CLOSE);
 }
 
 static void show_countdown(void)
@@ -440,7 +443,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cmd, int show)
     RegisterClassW(&wc);
 
     g_font = CreateFontW(-14, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    RECT r = { 0, 0, 530, 514 };
+    RECT r = { 0, 0, 530, 538 };
     AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW & ~(WS_MAXIMIZEBOX | WS_THICKFRAME), FALSE);
     g_wnd = CreateWindowExW(0, wc.lpszClassName, L"FX Fighter DOS launcher", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                             (GetSystemMetrics(SM_CXSCREEN) - (r.right - r.left)) / 2, (GetSystemMetrics(SM_CYSCREEN) - (r.bottom - r.top)) / 2,

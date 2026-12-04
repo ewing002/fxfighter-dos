@@ -37,6 +37,11 @@ It starts the game by itself after 10 seconds unless you press a key or move the
   of the sheet get the generated skin, and the original sheet is saved as well in `textures_dump\orig\`.
 - The original fighter textures take a slight tint from each arena's palette; a replacement texture keeps its own colours.
 
+## Playable boss
+
+Tick "Playable boss" in the launcher (`boss_playable=1`). On the character select screen, hold Up while you press punch or kick to pick the
+final opponent (Rygil, fighter 9). Works in one- and two-player modes.
+
 ## Controls
 
 The keys can be changed in the options menu (CONTROLS → REDEFINE KEYS). Esc leaves a fight.
