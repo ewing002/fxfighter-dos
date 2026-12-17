@@ -3,7 +3,8 @@
  * 0x10000; a címek a megjegyzésekben). Időegység: PIT-órajel (1 193 180 Hz), mint az eredeti 0x34c5f órája.
  */
 #include <SDL.h>
-#include <SDL_opengl.h>
+#include "glport.h"
+#include "touch.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -73,7 +74,11 @@ static void pump(void)
 static int key_hit(int sc)                  /* 0x3c438(sc, 0, 0x10) */
 {
     if (g_test && sc == 1) { int r = g_script_esc; g_script_esc = 0; return r; }
+#ifdef __ANDROID__
+    int r = (g_keys[sc] & 0x10) != 0;       /* az érintőgomb lenyomása és felengedése egy képkockába eshet */
+#else
     int r = (g_keys[sc] & 0x11) == 0x11;
+#endif
     g_keys[sc] &= (uint8_t)~0x10;
     return r;
 }
@@ -214,6 +219,9 @@ static void render_page(const uint8_t *pg)
     float sc = (float)h / 480.0f;
     if (640.0f * sc > (float)w) sc = (float)w / 640.0f;
     float vw = 640.0f * sc, vh = 480.0f * sc, ox = ((float)w - vw) * 0.5f, oy = ((float)h - vh) * 0.5f;
+#ifdef __ANDROID__
+    if (g_fx_keyboard) { vw *= 0.51f; vh *= 0.51f; ox = ((float)w - vw) * 0.5f; oy = 0; }   /* a kép a képernyő-billentyűzet fölé kerül */
+#endif
     glViewport(0, 0, w, h);
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -1777,6 +1785,7 @@ static int tour_register(void)
     uint32_t t = fe_time(), now = t, timer = t;
     (void)any_key();
     while (!res && !g_quit) {
+        FX_KEYBOARD(mode == 0);                 /* Android: betűbillentyűzet a névhez */
         if (mode == 0) {
             for (int sc = 1; sc < 0xff; sc++) {
                 if (!key_hit(sc)) continue;
@@ -1833,6 +1842,7 @@ static int tour_register(void)
         now = fe_time();
     }
     cls(); flip();
+    FX_KEYBOARD(0);
     return res > 0 ? cur : 0;
 }
 

@@ -26,6 +26,16 @@ Settings are saved in `%APPDATA%\FXFighter\DOS\options.cfg`. Hiscores and statis
 A launcher, `fxfighter-dos-launcher.exe`, edits these settings with normal controls, saves them and starts the game.
 It starts the game by itself after 10 seconds unless you press a key or move the mouse; the delay can be changed or turned off.
 
+## Android
+
+`FXFighter-nodata.apk` on the releases page runs on Android 6.0+ (arm64 and 32-bit ARM). It contains no game data.
+Install it, choose "Import game files" in the launcher and pick a folder or a ZIP file that holds `FIGHT.EXE`, the `FIGHT\` folder
+and, if you have the music, `trackNN.ogg` files.
+
+- Touch controls: eight-way pad on the left, PUNCH and KICK on the right (touch between them for both), ESC, pause and a letter keyboard.
+- Bluetooth and USB controllers use the same code as on the PC, but have not been tested on Android yet.
+- Build: `py -I android/build.py --nodata` (NDK, SDK build-tools and JDK 17, no Gradle). Details: `docs/ANDROID.md` (in Hungarian).
+
 ## Texture export and HD replacement
 
 - **Export:** turn on "Export textures" in the launcher (or set `tex_dump=1`, or `FX_TEXDUMP=1`). At start-up all fighter, floor and

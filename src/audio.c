@@ -9,7 +9,11 @@
 #define DR_MP3_IMPLEMENTATION
 #include "dr_mp3.h"
 /* DOS-os CD: a sávok Ogg Vorbisban (trackNN.ogg); libvorbisfile (MSYS2: mingw-w64-x86_64-libvorbis, Linux: libvorbis-dev) */
+#ifdef __ANDROID__
+#include "vorbis_stb.h"
+#else
 #include <vorbis/vorbisfile.h>
+#endif
 #include "audio.h"
 #include <SDL.h>
 #include <stdio.h>

@@ -22,7 +22,8 @@
  * Both: N next arena, B background, mouse drag orbit, wheel zoom, F11 fullscreen, Esc main menu
  */
 #include <SDL.h>
-#include <SDL_opengl.h>
+#include "glport.h"
+#include "touch.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -125,8 +126,8 @@ static int  g_bank0_front;                      /* sound bank 0 holds frontend.f
 
 /* ---- options (saved in the user's preferences folder) ---- */
 typedef struct { int fullscreen, vsync, music, sfx, rounds, round_secs, ringouts, rumble, difficulty, hc[2], speed, ring_guard, input_buffer, det[7], quick_cont, challenger,
-                 autosave, lod[2], wide, widefill, bankmatch, bankscale, banktex, texdump, texhd, boss, planetsw; } Config;    /* DOS: a statisztika mentése, modell-részletesség (DETAIL), SCREEN WIDE */
-static Config g_cfg = { 0, 1, 6, 9, 3, 60, 1, 1, 4, { 3, 3 }, 1, 1, 4, { 1, 1, 1, 1, 2, 2, 1 }, 0, 1, 0, { 1, 1 }, 0, 1, 1, 100, 1, 0, 1, 0, 0 };   /* difficulty: CPU level 0..7 (0x4a587c); hc: handicap
+                 autosave, lod[2], wide, widefill, bankmatch, bankscale, banktex, texdump, texhd, boss, planetsw, pad2; } Config;    /* DOS: a statisztika mentése, modell-részletesség (DETAIL), SCREEN WIDE */
+static Config g_cfg = { 0, 1, 6, 9, 3, 60, 1, 1, 4, { 3, 3 }, 1, 1, 4, { 1, 1, 1, 1, 2, 2, 1 }, 0, 1, 0, { 1, 1 }, 0, 1, 1, 100, 1, 0, 1, 0, 0, 0 };   /* difficulty: CPU level 0..7 (0x4a587c); hc: handicap
                                                                  * 0..7 (0x4a5878, shown 1..8; the original's default is 2) */
 /* game speed 1..3 (0x4a5899): PIT ticks per fight frame from 0x4a1cf0 (24850, 19880, 17890),
  * i.e. 48, 60 and 66.7 Hz */
@@ -665,7 +666,11 @@ static int g_hl_ok = -1, g_hl_on;
 static void hl_set(int on, GLuint tex)
 {
     if (g_hl_ok < 0) {
+#ifdef __ANDROID__
+        g_active_tex = glActiveTexture;
+#else
         g_active_tex = (ActiveTextureFn)SDL_GL_GetProcAddress("glActiveTexture");
+#endif
         if (!g_active_tex) g_active_tex = (ActiveTextureFn)SDL_GL_GetProcAddress("glActiveTextureARB");
         g_hl_ok = g_active_tex != NULL && getenv("FX_NOHIGHLIGHT") == NULL;
     }
@@ -1824,7 +1829,7 @@ static void read_input(void)
     for (int i = 0; i < 2; i++) {
         Player *p = &g_fight.p[i];
         if (p->cpu) { g_tap[i] = 0; continue; }
-        unsigned in = 0, tap = g_tap[i];
+        unsigned in = 0, tap = g_tap[i] | (i == 0 ? touch_bits() : 0);
         g_tap[i] = 0;
         int down[6];
         for (int j = 0; j < 6; j++) down[j] = ks[keys[i][j]] || ((tap >> j) & 1);
@@ -1865,12 +1870,14 @@ static void pad_added(int device)
     SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(device);
     for (int i = 0; i < 2; i++)
         if (g_pad[i] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pad[i])) == id) return;
-    for (int i = 0; i < 2; i++)
+    for (int n = 0; n < 2; n++) {
+        int i = n ^ (g_cfg.pad2 != 0);               /* pad_player2: az első kontroller a 2. játékosé (az 1. érintőgombos / billentyűzetes) */
         if (!g_pad[i]) {
             g_pad[i] = SDL_GameControllerOpen(device);
             if (g_pad[i]) printf("controller %d: %s\n", i + 1, SDL_GameControllerName(g_pad[i]));
             return;
         }
+    }
 }
 
 static void pad_removed(SDL_JoystickID id)
@@ -1989,6 +1996,7 @@ static void cfg_load(void)
         else if (!strcmp(k, "tex_hd")) g_cfg.texhd = v != 0;
         else if (!strcmp(k, "boss_playable")) g_cfg.boss = v != 0;
         else if (!strcmp(k, "planet_software")) g_cfg.planetsw = v != 0;
+        else if (!strcmp(k, "pad_player2")) g_cfg.pad2 = v != 0;
         else if (!strcmp(k, "bank_scale")) g_cfg.bankscale = v < 20 ? 20 : v > 150 ? 150 : v;
         else if (!strcmp(k, "pause_key")) g_pause_key = v;
         else if (!strcmp(k, "ring_guard")) g_cfg.ring_guard = v != 0;
@@ -2019,13 +2027,16 @@ static void cfg_save(void)
     fprintf(f, "quick_continue=%d\n", g_cfg.quick_cont);
     fprintf(f, "challenger=%d\n", g_cfg.challenger);
     fprintf(f, "pause_key=%d\n", g_pause_key);
-    fprintf(f, "autosave_stats=%d\nmodel_detail1=%d\nmodel_detail2=%d\nwide_screen=%d\nwide_fill=%d\nbank_match=%d\nbank_scale=%d\nbank_tex=%d\ntex_dump=%d\ntex_hd=%d\nboss_playable=%d\nplanet_software=%d\n", g_cfg.autosave, g_cfg.lod[0], g_cfg.lod[1], g_cfg.wide, g_cfg.widefill, g_cfg.bankmatch, g_cfg.bankscale, g_cfg.banktex, g_cfg.texdump, g_cfg.texhd, g_cfg.boss, g_cfg.planetsw);
+    fprintf(f, "autosave_stats=%d\nmodel_detail1=%d\nmodel_detail2=%d\nwide_screen=%d\nwide_fill=%d\nbank_match=%d\nbank_scale=%d\nbank_tex=%d\ntex_dump=%d\ntex_hd=%d\nboss_playable=%d\nplanet_software=%d\npad_player2=%d\n", g_cfg.autosave, g_cfg.lod[0], g_cfg.lod[1], g_cfg.wide, g_cfg.widefill, g_cfg.bankmatch, g_cfg.bankscale, g_cfg.banktex, g_cfg.texdump, g_cfg.texhd, g_cfg.boss, g_cfg.planetsw, g_cfg.pad2);
     for (int i = 0; i < 12; i++) fprintf(f, "key%d=%d\n", i + 1, g_keys[i]);
     fclose(f);
 }
 
 static void cfg_apply(void)
 {
+#ifdef __ANDROID__
+    g_cfg.fullscreen = 1;                                   /* a rendszersávok nélkül */
+#endif
     if (g_win) {
         int fs = (SDL_GetWindowFlags(g_win) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
         if (fs != g_cfg.fullscreen && !getenv("FX_AUTOTEST")) SDL_SetWindowFullscreen(g_win, g_cfg.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
@@ -2888,6 +2899,12 @@ static unsigned dos_menu_input(int p)           /* a menükben P1 bal = IN_BACK,
     if (ks[keys[p][4]]) b |= IN_PUNCH;
     if (ks[keys[p][5]]) b |= IN_KICK;
     if (p == 0 && (ks[SDL_SCANCODE_SPACE] || ks[SDL_SCANCODE_RETURN] || ks[SDL_SCANCODE_KP_ENTER])) b |= IN_PUNCH;
+    if (p == 0) {                                   /* Android: az érintőgombok */
+        unsigned t = touch_bits();
+        if (t & 1) l = 1;
+        if (t & 2) r = 1;
+        b |= (t & 4 ? IN_UP : 0) | (t & 8 ? IN_DOWN : 0) | (t & 16 ? IN_PUNCH : 0) | (t & 32 ? IN_KICK : 0);
+    }
     if (p == 0) {                                   /* a menükben a nyilak is működnek (az eredeti gombkiosztás mellett) */
         if (ks[SDL_SCANCODE_UP]) b |= IN_UP;
         if (ks[SDL_SCANCODE_DOWN]) b |= IN_DOWN;
@@ -3755,6 +3772,9 @@ static void wd_logic_check(void)
 
 static void watchdog_start(void)
 {
+#ifdef __ANDROID__
+    return;                                     /* a háttérbe tett játék áll: az nem fagyás */
+#endif
     pref_file(g_wd_path, sizeof g_wd_path, "hang.txt");
     wd_stack_init();
     g_wd_on = 1;
@@ -3764,6 +3784,9 @@ static void watchdog_start(void)
 
 int main(int argc, char **argv)
 {
+#ifdef __ANDROID__
+    android_args(&argc, argv);
+#endif
     if (!try_open_pac(argc, argv)) {
         fprintf(stderr, "FIGHT.PAC not found. Usage: fxfighter [path/to/FIGHT.PAC]\n");
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "FX Fighter", "FIGHT.PAC not found.\nPut fxfighter next to FIGHT.PAC or pass its path.", NULL);
@@ -3771,6 +3794,11 @@ int main(int argc, char **argv)
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0 && SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
+#ifdef __ANDROID__
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 1);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+#endif
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
@@ -3954,6 +3982,9 @@ int main(int argc, char **argv)
         if (g_state == ST_DOSFE) {                  /* a DOS-os menük blokkolnak, amíg meccs nem kell */
             DosFeFight ff;
             g_wd_on = 0;                            /* a menük saját ciklusa: az őrszem nem figyel */
+#ifdef __ANDROID__
+            g_fx_in_fight = 0;
+#endif
             int r = dosfe_run(g_dos_result, &ff);
             g_dos_result = DOSFE_RES_NONE;
             if (r == DOSFE_QUIT) break;
@@ -3962,6 +3993,10 @@ int main(int argc, char **argv)
             last = SDL_GetPerformanceCounter(); acc = 0;
             continue;
         }
+#ifdef __ANDROID__
+        g_fx_in_fight = g_state == ST_FIGHT && g_fe_mode != 0 ? (g_fight_paused ? 5 : 1) : 0;
+        if (touch_pressed() && g_state == ST_FIGHT && (g_fe_mode == 0 || (g_tour && g_fight.p[0].cpu && g_fight.p[1].cpu))) push_key(SDLK_SPACE);
+#endif
         SDL_Event e;
         while ((g_wd_stage = "SDL_PollEvent", SDL_PollEvent(&e))) {
             g_wd_stage = "esemény";

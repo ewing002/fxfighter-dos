@@ -24,6 +24,7 @@ nagy része a Turbóból öröklött: a benne lévő `0x4xxxxx` címek a Turbo `
   Kész a harcos-ismertető (`info_screen`).
   Kész a torna (`tour_register`, `tour_bracket`, `tour_advance`, `tour_result`: regisztráció, párosítás, fa, meccsek, végeredmény).
   Kész a DETAIL LOW (low-poly `fl%d.dat`), a SCREEN WIDE (sávos nézet, F6) és az AUTOSAVE STATS (`statinfo.dat`).
+- **Kész:** androidos változat (GLES 1.1, érintőgombok, indító, ZIP-import; `android/build.py`). Leírás: `docs/ANDROID.md`.
 - **Hiányzik:**
   a DOS EXE-ből kinyert táblák (most a Turbóé fut).
 - **Visszafejtés:** Ghidra fej nélkül (`D:\ai\workdir\Fx Fighter\tools\ghidra_dos.bat`, szkriptek: `tools/ghidra/`), dekompilált kód:

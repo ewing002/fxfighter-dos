@@ -8,7 +8,7 @@
  */
 #include "fe3d_gl.h"
 #include <SDL.h>
-#include <SDL_opengl.h>
+#include "glport.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

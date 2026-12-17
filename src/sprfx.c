@@ -10,7 +10,7 @@
  * and pulled toward the camera.
  */
 #include <SDL.h>
-#include <SDL_opengl.h>
+#include "glport.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>

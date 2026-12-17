@@ -5,7 +5,7 @@
  */
 #ifndef FX_UI_H
 #define FX_UI_H
-#include <SDL_opengl.h>
+#include "glport.h"
 #include "assets.h"
 
 typedef struct { GLuint tex; int w, h; float u1, v1; int ok; } Sprite;
