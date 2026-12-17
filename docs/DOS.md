@@ -228,12 +228,12 @@ A nem használt képekhez (DRAW, SUDDEATH, CONTINUE) a megfelelő játékmenet-�
 
 ## Textúrák kimentése és cseréje (HD csomag, port-bővítés)
 - Export (`tex_dump`, alapból ki; a launcherben „Export textures”, vagy `FX_TEXDUMP=1`): a program induláskor az összes textúrát
-  palettával kiszínezett, 32 bites TGA-ként a játék gyökerében lévő `textures_dump\` mappába menti (`dump_all_textures`; most 51 fájl).
+  palettával kiszínezett PNG-ként a játék gyökerében lévő `textures_dump\` mappába menti (`dump_all_textures`; most 51 fájl).
   A fájlnév a `.cmp` neve `.tga`-val: `f4.tga` (Jake), `f4b.tga` (a második ruha), `floor_h3.tga` / `floor_m3.tga` (padló), `pic3.tga`
   (640 széles háttér). Mellettük a port saját, generált bőrtextúrái (`bank_tex`): `f4_skin3.tga` = Jake bőre (a 3. palettabank), 64×64.
   A harcos lapja a saját otthoni arénájának palettájával készül (az n. harcos az n. arénában lakik). A már meglévő fájlt nem írja felül,
   így a módosított fájlokat érdemes a `textures\` mappába másolni, és ott szerkeszteni.
-- Csere (`tex_hd`, alapból be; launcher: „Use replacement textures”): ha a játék gyökerében van `textures\<név>.tga`, a program azt tölti be
+- Csere (`tex_hd`, alapból be; launcher: „Use replacement textures”): ha a játék gyökerében van `textures\<név>.png` (vagy `.tga`; a PNG előnyt élvez), a program azt tölti be
   az eredeti helyett, bármilyen felbontásban (pl. 1024×1024 a 256×256 helyett; a nem kettőhatvány méretet átméretezi). Elfogadott formátum:
   24/32 bites TGA, tömörítetlen vagy RLE, alulról vagy felülről kezdve. A nagy lapok mipmapet kapnak. A csempék elrendezése (4×4 darab 64×64-es
   rész a 256-os lapon) arányosan ugyanaz kell maradjon, mert a modellek UV-je ehhez van szabva.

@@ -33,16 +33,17 @@ Install it, choose "Import game files" in the launcher and pick a folder or a ZI
 and, if you have the music, `trackNN.ogg` files.
 
 - Touch controls: eight-way pad on the left, PUNCH and KICK on the right (touch between them for both), ESC, pause and a letter keyboard.
+- HD textures: "Import HD textures" takes the PNG or TGA files from a folder or a ZIP (see the texture section below for the file names).
 - Bluetooth and USB controllers use the same code as on the PC, but have not been tested on Android yet.
 - Build: `py -I android/build.py --nodata` (NDK, SDK build-tools and JDK 17, no Gradle). Details: `docs/ANDROID.md` (in Hungarian).
 
 ## Texture export and HD replacement
 
 - **Export:** turn on "Export textures" in the launcher (or set `tex_dump=1`, or `FX_TEXDUMP=1`). At start-up all fighter, floor and
-  background textures are saved as 32-bit TGA files in a `textures_dump\` folder in the game folder (`f4.tga`, `floor_h3.tga`,
-  `pic3.tga`, ...), together with the port's generated skin textures (`f4_skin3.tga`). Existing files are not overwritten.
-- **Replacement:** put a TGA with the same name in a `textures\` folder in the game folder. It is loaded instead of the original, at any
-  resolution (for example 1024×1024 instead of 256×256). 24/32-bit TGA, uncompressed or RLE. Keep the layout of the original sheet.
+  background textures are saved as PNG files in a `textures_dump\` folder in the game folder (`f4.png`, `floor_h3.png`,
+  `pic3.png`, ...), together with the port's generated skin textures (`f4_skin3.png`). Existing files are not overwritten.
+- **Replacement:** put a PNG (or a 24/32-bit TGA) with the same name in a `textures\` folder in the game folder. It is loaded instead of the
+  original, at any resolution up to 8192 (for example 2048×2048 instead of 256×256); a PNG wins over a TGA. Upscale the exported PNGs and copy them over. Keep the layout of the original sheet.
   "Skin in sheet + replacements" in the launcher (`tex_hd`) turns this on or off. When it is on, the empty single-colour tiles
   of the sheet get the generated skin, and the original sheet is saved as well in `textures_dump\orig\`.
 - The original fighter textures take a slight tint from each arena's palette; a replacement texture keeps its own colours.

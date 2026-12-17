@@ -106,7 +106,8 @@ public class LauncherActivity extends Activity {
         play = button("Play", v -> play());
         play.setTextSize(20);
         side.addView(play, new LinearLayout.LayoutParams(-1, dp(64)));
-        side.addView(button("Import game files", v -> importMenu()), new LinearLayout.LayoutParams(-1, -2));
+        side.addView(button("Import game files", v -> importMenu(false)), new LinearLayout.LayoutParams(-1, -2));
+        side.addView(button("Import HD textures", v -> importMenu(true)), new LinearLayout.LayoutParams(-1, -2));
         root.addView(side, new LinearLayout.LayoutParams(dp(230), -1));
 
         LinearLayout a = column("Game"), b = column("Port options");
@@ -191,7 +192,9 @@ public class LauncherActivity extends Activity {
         play.setText(left > 0 ? "Play (" + left + ")" : "Play");
         if (busy) return;
         boolean music = new File(dir, "music/track04.ogg").isFile();
-        status.setText(ok ? (music ? "Game found" : "Game found, no music (music/trackNN.ogg)")
+        String[] hd = new File(dir, "textures").list((d, n) -> n.toLowerCase(Locale.ROOT).matches(".*\\.(png|tga)"));
+        String tex = hd != null && hd.length > 0 ? "\n" + hd.length + " HD textures" : "";
+        status.setText(ok ? (music ? "Game found" : "Game found, no music (music/trackNN.ogg)") + tex
             : "Game files not found.\nImport the folder (or a ZIP) that holds FIGHT.EXE and the FIGHT folder.");
     }
 
@@ -280,45 +283,51 @@ public class LauncherActivity extends Activity {
     private void progress(String s) { runOnUiThread(() -> status.setText(s)); }
 
     // ---- import
-    private void importMenu() {
+    private void importMenu(boolean textures) {
         if (busy) return;
-        new AlertDialog.Builder(this).setTitle("Import game files").setItems(new CharSequence[]{
-            "From a folder (with FIGHT.EXE and FIGHT)", "From a ZIP file"}, (d, i) -> {
+        new AlertDialog.Builder(this).setTitle(textures ? "Import HD textures" : "Import game files").setItems(new CharSequence[]{
+            textures ? "From a folder (PNG or TGA files)" : "From a folder (with FIGHT.EXE and FIGHT)", "From a ZIP file"}, (d, i) -> {
                 Intent in = i == 0 ? new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
                     : new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
-                try { startActivityForResult(in, i + 1); } catch (ActivityNotFoundException e) { toast(e.toString()); }
+                try { startActivityForResult(in, (textures ? 3 : 1) + i); } catch (ActivityNotFoundException e) { toast(e.toString()); }
             }).show();
     }
 
     @Override protected void onActivityResult(int req, int res, Intent in) {
         if (res != RESULT_OK || in == null || in.getData() == null) return;
         Uri uri = in.getData();
+        final boolean tex = req > 2;
         work("Importing", () -> {
             int[] n = {0};
-            if (req == 1) scan(uri, DocumentsContract.getTreeDocumentId(uri), "", 0, n); else zip(uri, n);
+            if (req == 1 || req == 3) scan(uri, DocumentsContract.getTreeDocumentId(uri), "", 0, n, tex); else zip(uri, n, tex);
+            if (tex) return n[0] > 0 ? "Imported " + n[0] + " textures" : "No PNG or TGA files were found there";
             return ready() ? "Imported " + n[0] + " files" : "FIGHT.EXE and the FIGHT folder were not found there";
         });
     }
 
     /** A fájl helye a játék mappájában, vagy null, ha nem kell. A játék fájljai nagybetűvel, a zene és a textúrák kisbetűvel. */
-    private static String target(String path) {
+    private static String target(String path, boolean textures) {
         String p = "/" + path.replace('\\', '/'), u = p.toUpperCase(Locale.ROOT), l = p.toLowerCase(Locale.ROOT);
         if (u.contains("/../")) return null;
+        if (textures) {                                         // bármelyik mappából; a kiexportált eredetiket (orig) kihagyja
+            String b = l.substring(l.lastIndexOf('/') + 1);
+            return (b.endsWith(".png") || b.endsWith(".tga")) && !l.contains("/orig/") ? "textures/" + b : null;
+        }
         if (u.endsWith("/FIGHT.EXE")) return "FIGHT.EXE";
         String base = l.substring(l.lastIndexOf('/') + 1);
         if (base.matches("track\\d\\d\\.(ogg|mp3)")) return "music/" + base;
-        if (l.contains("/textures/") && base.endsWith(".tga")) return "textures/" + base;
+        if (l.contains("/textures/") && (base.endsWith(".png") || base.endsWith(".tga"))) return "textures/" + base;
         int i = u.lastIndexOf("/FIGHT/");                   // a külső mappa neve is lehet Fight, ezért az utolsó számít
         if (i >= 0) return u.substring(i + 1);
         return null;
     }
 
-    private void zip(Uri uri, int[] n) throws IOException {
+    private void zip(Uri uri, int[] n, boolean tex) throws IOException {
         InputStream in = new BufferedInputStream(getContentResolver().openInputStream(uri), 1 << 16);
         // a régi ZIP-ek nevei nem UTF-8-asak, ettől az alapértelmezett olvasó leállna; a kellő nevek mind ASCII-k
         try (ZipInputStream z = Build.VERSION.SDK_INT >= 24 ? new ZipInputStream(in, StandardCharsets.ISO_8859_1) : new ZipInputStream(in)) {
             for (ZipEntry e; (e = z.getNextEntry()) != null; ) {
-                String t = e.isDirectory() ? null : target(e.getName());
+                String t = e.isDirectory() ? null : target(e.getName(), tex);
                 if (t == null) continue;
                 progress("Importing\n" + t);
                 copy(z, new File(dir, t));
@@ -327,7 +336,7 @@ public class LauncherActivity extends Activity {
         }
     }
 
-    private void scan(Uri tree, String id, String path, int depth, int[] n) throws IOException {
+    private void scan(Uri tree, String id, String path, int depth, int[] n, boolean tex) throws IOException {
         List<String[]> l = new ArrayList<>();
         try (Cursor c = getContentResolver().query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), new String[]{
                 Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE}, null, null, null)) {
@@ -336,8 +345,8 @@ public class LauncherActivity extends Activity {
         for (String[] d : l) {
             if (d[1] == null || d[1].contains("/") || d[1].startsWith("..")) continue;
             String p = path + "/" + d[1];
-            if (Document.MIME_TYPE_DIR.equals(d[2])) { if (depth < 6) scan(tree, d[0], p, depth + 1, n); continue; }
-            String t = target(p);
+            if (Document.MIME_TYPE_DIR.equals(d[2])) { if (depth < 6) scan(tree, d[0], p, depth + 1, n, tex); continue; }
+            String t = target(p, tex);
             if (t == null) continue;
             progress("Importing\n" + t);
             try (InputStream i = getContentResolver().openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, d[0]))) { copy(i, new File(dir, t)); }

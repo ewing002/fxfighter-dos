@@ -22,7 +22,7 @@ Aláírás: a gép debug kulcsa (`~/.android/debug.keystore`). Android 6.0+, arm
 ## Használat
 - **Indító:** a PC-s launcher beállításai (`options.cfg`), automatikus indítás visszaszámlálással (alapból 10 mp, bármilyen érintés leállítja).
 - **Játékfájlok:** az egybecsomagolt APK az első induláskor kimásolja őket. A másiknál „Import game files”: mappából vagy ZIP-ből (`FIGHT.EXE`, `FIGHT`,
-  és ha van, `trackNN.ogg`). Helyük: `Android/data/org.fxfighterport.dos/files/`; ide kerülhetnek a `textures/*.tga` cserék is. A ZIP-ben és a mappában a kis- és
+  és ha van, `trackNN.ogg`). Helyük: `Android/data/org.fxfighterport.dos/files/`; a HD textúrák (`*.png` vagy `.tga`) a `textures/` mappába kerülnek. A ZIP-ben és a mappában a kis- és
   nagybetű, valamint a külső mappa neve mindegy; a ZIP-be a `music/` is tehető, így a zene is átjön.
 - **Gombok:** bal oldalt nyolcirányú gyűrű, jobb oldalt PUNCH és KICK (a kettő közé érve mindkettő), fölül ESC, szünet (II) és ABC (betűbillentyűzet; a torna
   névbeírásánál magától megjelenik). Meccs közben az ESC / Vissza szünetet és kérdést ad; ugyanez fogad, ha a játék a háttérből tér vissza.
@@ -32,6 +32,12 @@ Aláírás: a gép debug kulcsa (`~/.android/debug.keystore`). Android 6.0+, arm
 ## Kipróbálva (OnePlus NE2215, Android 15)
 Indító, menük, beállítások, karakterválasztók, bolygók, harc, névbeírás 3D-ben, tornanevezés a képernyő-billentyűzettel, szünet, háttér és
 visszatérés, ZIP-import. Nincs kipróbálva: kontroller, mappából importálás, 32 bites és régebbi (Android 6–14) telefon.
+
+## HD textúrák
+Az indító külön gombja: **Import HD textures** (mappából vagy ZIP-ből). Bármelyik mappából átveszi az összes `.png` és `.tga` fájlt (az `orig` nevű
+almappákat kihagyja), és a `textures/` mappába teszi; a fájlnév egyezik az exportéval (`f4.png`, `floor_h3.png`, ...). A PNG előnyt élvez a TGA-val szemben.
+Az indítóban a „Skin + replacements” legyen bejelölve (alapból az). A játék 2048×2048-ig biztonságos, 4096-nál a memória szűk lehet.
+Az eredeti textúrák exportja PC-n megy (a launcher „Export textures” opciója), a felskálázott PNG-ket kell átvinni.
 
 ## Teszt
 A játék mappájába tett `args.txt` sorai parancssori paraméterek, az `FX_NÉV=érték` sorokból környezeti változó lesz; a kiírás a `log.txt`-be megy:

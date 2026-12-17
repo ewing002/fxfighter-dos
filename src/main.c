@@ -213,9 +213,27 @@ static GLuint upload_indexed(const uint8_t *idx, int sw, int sh, const Rgb *pal,
 }
 
 /* ---- textúra-export és -csere (tex_dump / tex_hd) ----
- * Export: a palettával kiszínezett textúra 32 bites TGA-ként a <játék>/textures_dump/ mappába (a fájl neve a .cmp neve
- * .tga kiterjesztéssel, pl. f4.tga, floor_h3.tga, pic3.tga). Csere: ha van <játék>/textures/<név>.tga, azt tölti be
- * bármilyen felbontásban (HD csomag); ilyenkor a színek a TGA-éi, nem az aréna palettájáé. Bővítés, nem az eredetiből. */
+ * Export: a palettával kiszínezett textúra PNG-ként a <játék>/textures_dump/ mappába (a fájl neve a .cmp neve
+ * .png kiterjesztéssel, pl. f4.png, floor_h3.png, pic3.png). Csere: ha van <játék>/textures/<név>.png (vagy .tga), azt tölti be
+ * bármilyen felbontásban (HD csomag); ilyenkor a színek a képéi, nem az aréna palettájáé. Bővítés, nem az eredetiből. */
+/* PNG olvasás/írás: stb_image (csak PNG) és stb_image_write, a third_party mappából */
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
+#define STB_IMAGE_STATIC
+#define STBI_ONLY_PNG
+#define STB_IMAGE_IMPLEMENTATION
+#include "../third_party/stb_image.h"
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "../third_party/stb_image_write.h"
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 static char g_pac_dir[1024];
 static int g_tex_noreplace;                    /* a teljes exportnál ne töltse be a cseréket */
 
@@ -232,6 +250,26 @@ static int tex_dump_on(void)
 {
     const char *e = getenv("FX_TEXDUMP");
     return (e && *e && *e != '0') || g_cfg.texdump;
+}
+
+/* a palettával kiszínezett textúra PNG-ként (a kiindulás a felskálázókhoz) */
+static void png_write(const char *fn, const uint8_t *idx, int w, int h, const Rgb *pal)
+{
+    uint8_t *rgb = malloc((size_t)w * h * 3);
+    if (!rgb) return;
+    for (int i = 0; i < w * h; i++) { Rgb c = pal[idx[i]]; rgb[i*3+0] = c.r; rgb[i*3+1] = c.g; rgb[i*3+2] = c.b; }
+    if (!stbi_write_png(fn, w, h, 3, rgb, w * 3)) fprintf(stderr, "%s: PNG write failed\n", fn);
+    free(rgb);
+}
+
+/* PNG -> RGBA (felülről lefelé), nincs-e fájl: NULL, hangtalanul */
+static uint8_t *png_read(const char *fn, int *ow, int *oh)
+{
+    int n;
+    uint8_t *px = stbi_load(fn, ow, oh, &n, 4);
+    if (!px) { FILE *f = fopen(fn, "rb"); if (f) { fclose(f); fprintf(stderr, "%s: unsupported PNG (%s)\n", fn, stbi_failure_reason()); } return NULL; }
+    if (*ow > 8192 || *oh > 8192) { fprintf(stderr, "%s: PNG too large (max 8192)\n", fn); stbi_image_free(px); return NULL; }
+    return px;
 }
 
 static void tga_write(const char *fn, const uint8_t *idx, int w, int h, const Rgb *pal)
@@ -321,18 +359,19 @@ static GLuint tex_indexed(const char *name, const uint8_t *px, int w, int h, con
     tex_basename(name, base, sizeof base);
     if (tex_dump_on()) {
         snprintf(fn, sizeof fn, "%stextures_dump", g_pac_dir); mkdir_p(fn);
-        snprintf(fn, sizeof fn, "%stextures_dump/%s.tga", g_pac_dir, base);
+        snprintf(fn, sizeof fn, "%stextures_dump/%s.png", g_pac_dir, base);
         FILE *e = fopen(fn, "rb");
         if (e) fclose(e);                                   /* a már kiírtat nem írja felül (az első paletta marad) */
-        else { tga_write(fn, px, w, h, pal); printf("texture dumped: %s\n", fn); }
+        else { png_write(fn, px, w, h, pal); printf("texture dumped: %s\n", fn); }
     }
     if (g_cfg.texhd && !g_tex_noreplace) {
         int tw, th;
-        snprintf(fn, sizeof fn, "%stextures/%s.tga", g_pac_dir, base);
-        uint8_t *rgba = tga_read(fn, &tw, &th);
+        snprintf(fn, sizeof fn, "%stextures/%s.png", g_pac_dir, base);
+        uint8_t *rgba = png_read(fn, &tw, &th), *pngbuf = rgba;
+        if (!rgba) { snprintf(fn, sizeof fn, "%stextures/%s.tga", g_pac_dir, base); rgba = tga_read(fn, &tw, &th); }
         if (rgba) {
             GLuint t = upload_rgba(rgba, tw, th);
-            free(rgba);
+            if (pngbuf) stbi_image_free(pngbuf); else free(rgba);
             printf("texture replaced: %s (%dx%d)\n", fn, tw, th);
             return t;
         }
@@ -763,7 +802,7 @@ static GLuint gen_skin_tex(const char *tname, int base, int mode, int bank, cons
     uint8_t px[64 * 64];
     gen_skin_indices(px, base, mode, bank);
     char nm[64];
-    snprintf(nm, sizeof nm, "%s_skin%d", tname && *tname ? tname : "f", bank);   /* pl. f4_skin3.tga */
+    snprintf(nm, sizeof nm, "%s_skin%d", tname && *tname ? tname : "f", bank);   /* pl. f4_skin3.png */
     return tex_indexed(nm, px, 64, 64, pal);
 }
 
@@ -825,9 +864,9 @@ static GLuint load_fighter_sheet(const Fighter *f, int id, int alt, const Rgb *p
         tex_basename(nm, base, sizeof base);
         snprintf(fn, sizeof fn, "%stextures_dump", g_pac_dir); mkdir_p(fn);
         snprintf(fn, sizeof fn, "%stextures_dump/orig", g_pac_dir); mkdir_p(fn);
-        snprintf(fn, sizeof fn, "%stextures_dump/orig/%s.tga", g_pac_dir, base);
+        snprintf(fn, sizeof fn, "%stextures_dump/orig/%s.png", g_pac_dir, base);
         FILE *e = fopen(fn, "rb");
-        if (e) fclose(e); else tga_write(fn, px, 256, 256, pal);
+        if (e) fclose(e); else png_write(fn, px, 256, 256, pal);
     }
     if (usz == 65536 && (g_cfg.texhd || g_tex_noreplace)) paint_fighter_sheet(f, px);
     GLuint t = tex_indexed(nm, px, 256, h, pal);     /* a bőrös lap: textures_dump\, vagy a textures\ csere */
