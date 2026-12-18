@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
 #ifdef _WIN32
 #include <direct.h>
 #define mkdir_p(d) _mkdir(d)
@@ -46,6 +47,11 @@
 #include "wdstack.h"
 #include "dos_materials.h"
 #include "dosfe.h"
+#include "overlay.h"
+#include "lang.h"
+#ifdef _WIN32
+int launcher_main(void);                       /* launcher.c */
+#endif
 
 #define MAX_PARTS 32
 #define MAX_MATS  256
@@ -127,6 +133,8 @@ static int  g_bank0_front;                      /* sound bank 0 holds frontend.f
 /* ---- options (saved in the user's preferences folder) ---- */
 typedef struct { int fullscreen, vsync, music, sfx, rounds, round_secs, ringouts, rumble, difficulty, hc[2], speed, ring_guard, input_buffer, det[7], quick_cont, challenger,
                  autosave, lod[2], wide, widefill, bankmatch, bankscale, banktex, texdump, texhd, boss, planetsw, pad2; } Config;    /* DOS: a statisztika mentése, modell-részletesség (DETAIL), SCREEN WIDE */
+static char g_pad_map[4][96] = { "x,y,leftshoulder,lefttrigger", "a,b,rightshoulder,righttrigger", "start", "back" };   /* ütés, rúgás, szünet, vissza */
+static int g_cfg_msaa = 4;                         /* élsimítás (msaa=0/2/4/8): az ablak létrehozásakor */
 static Config g_cfg = { 0, 1, 6, 9, 3, 60, 1, 1, 4, { 3, 3 }, 1, 1, 4, { 1, 1, 1, 1, 2, 2, 1 }, 0, 1, 0, { 1, 1 }, 0, 1, 1, 100, 1, 0, 1, 0, 0, 0 };   /* difficulty: CPU level 0..7 (0x4a587c); hc: handicap
                                                                  * 0..7 (0x4a5878, shown 1..8; the original's default is 2) */
 /* game speed 1..3 (0x4a5899): PIT ticks per fight frame from 0x4a1cf0 (24850, 19880, 17890),
@@ -1859,6 +1867,29 @@ static int key_any(SDL_Scancode sc)
 
 /* Keyboard -> FX input bits. Screen left/right are converted to forward/back
  * using the camera orientation and the fighter's facing. */
+/* kontrollergombok listája ("a,x,righttrigger", a launcher pad_* kulcsai): le van-e nyomva valamelyik / benne van-e egy gomb */
+static int pad_in_list(const char *list, const char *name)
+{
+    size_t n = strlen(name);
+    for (const char *q = list; *q; q += strcspn(q, ","), q += *q == ',')
+        if (strcspn(q, ",") == n && !strncmp(q, name, n)) return 1;
+    return 0;
+}
+static int pad_held(SDL_GameController *gc, const char *list)
+{
+    char nm[32];
+    for (const char *q = list; *q; q += strcspn(q, ","), q += *q == ',') {
+        size_t n = strcspn(q, ",");
+        if (n >= sizeof nm) continue;
+        memcpy(nm, q, n); nm[n] = 0;
+        if (!strcmp(nm, "lefttrigger")) { if (SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16000) return 1; continue; }
+        if (!strcmp(nm, "righttrigger")) { if (SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000) return 1; continue; }
+        SDL_GameControllerButton b = SDL_GameControllerGetButtonFromString(nm);
+        if (b != SDL_CONTROLLER_BUTTON_INVALID && SDL_GameControllerGetButton(gc, b)) return 1;
+    }
+    return 0;
+}
+
 static void read_input(void)
 {
     const Uint8 *ks = SDL_GetKeyboardState(NULL);
@@ -1891,12 +1922,8 @@ static void read_input(void)
             if (pd * (float)p->face < 0) in |= IN_BACK;
             if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_UP) || ay < -14000) in |= IN_UP;
             if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_DPAD_DOWN) || ay > 14000) in |= IN_DOWN;
-            if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_X) || SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_Y) ||
-                SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) in |= IN_PUNCH;
-            if (SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_A) || SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_B) ||
-                SDL_GameControllerGetButton(gc, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) in |= IN_KICK;
-            if (SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16000) in |= IN_PUNCH;
-            if (SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000) in |= IN_KICK;
+            if (pad_held(gc, g_pad_map[0])) in |= IN_PUNCH;     /* a launcherben átállítható gombok (pad_punch, pad_kick) */
+            if (pad_held(gc, g_pad_map[1])) in |= IN_KICK;
         }
         p->in = in;
     }
@@ -1952,7 +1979,15 @@ static void pad_button(int slot, int button)
             { SDL_CONTROLLER_BUTTON_DPAD_DOWN, 3 }, { SDL_CONTROLLER_BUTTON_X, 4 }, { SDL_CONTROLLER_BUTTON_Y, 4 },
             { SDL_CONTROLLER_BUTTON_LEFTSHOULDER, 4 }, { SDL_CONTROLLER_BUTTON_A, 5 }, { SDL_CONTROLLER_BUTTON_B, 5 },
             { SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, 5 } };
-        for (size_t t = 0; t < sizeof T / sizeof T[0]; t++) if (T[t].b == button) g_tap[slot] |= 1u << T[t].bit;
+        for (size_t t = 0; t < 4; t++) if (T[t].b == button) g_tap[slot] |= 1u << T[t].bit;
+        const char *bn = SDL_GameControllerGetStringForButton((SDL_GameControllerButton)button);
+        if (bn && pad_in_list(g_pad_map[0], bn)) g_tap[slot] |= 1u << 4;   /* ütés / rúgás: a launcher kiosztása */
+        if (bn && pad_in_list(g_pad_map[1], bn)) g_tap[slot] |= 1u << 5;
+    }
+    {                                               /* a szünet és a vissza gombja is átállítható (pad_pause, pad_back) */
+        const char *bn = SDL_GameControllerGetStringForButton((SDL_GameControllerButton)button);
+        if (bn && button != SDL_CONTROLLER_BUTTON_START && pad_in_list(g_pad_map[2], bn)) button = SDL_CONTROLLER_BUTTON_START;
+        else if (bn && button != SDL_CONTROLLER_BUTTON_BACK && pad_in_list(g_pad_map[3], bn)) button = SDL_CONTROLLER_BUTTON_BACK;
     }
     switch (button) {
     case SDL_CONTROLLER_BUTTON_DPAD_UP:    if (g_state != ST_FIGHT) push_key(dir[slot][0]); break;
@@ -2008,13 +2043,61 @@ static void pref_file(char *out, size_t n, const char *name)
 
 static void cfg_path(char *out, size_t n) { pref_file(out, n, "options.cfg"); }
 
+/* A beállítások fájlja közös a launcherrel (lui: Windows-ini, [fxfighter] szakasz): soronként kulcs=érték. A szám nélküli
+ * értékek (nyelv, billentyűnevek, kontrollergombok) a launcheréi vagy névvel megadott gombok; az ismeretlen sorok megmaradnak. */
+static char g_lang_code[16];
+static int key_from_text(const char *s)            /* billentyű: DirectInput-kód számmal, vagy SDL-név ("Left", "C", "Keypad 4") */
+{
+    if (*s >= '0' && *s <= '9' && s[1]) return atoi(s);
+    if (*s >= '0' && *s <= '9' && !s[1]) { SDL_Scancode sc = SDL_GetScancodeFromName(s); return sc ? di_scan(sc) : 0; }
+    SDL_Scancode sc = SDL_GetScancodeFromName(s);
+    return sc ? di_scan(sc) : 0;
+}
+static char *cfg_trim(char *s)
+{
+    while (*s == ' ' || *s == '\t') s++;
+    size_t l = strlen(s);
+    while (l && strchr(" \t\r\n", s[l - 1])) s[--l] = 0;
+    return s;
+}
+static int cfg_peek(const char *key, int def)       /* egy szám a beállításokból, mielőtt minden betöltődne (az ablakhoz) */
+{
+    char p[1100], line[300]; cfg_path(p, sizeof p);
+    FILE *f = fopen(p, "r");
+    if (!f) return def;
+    size_t kl = strlen(key);
+    while (fgets(line, sizeof line, f))
+        if (!strncmp(line, key, kl) && (line[kl] == '=' || line[kl] == ' ')) { char *e = strchr(line, '='); if (e) def = atoi(e + 1); break; }
+    fclose(f);
+    return def;
+}
 static void cfg_load(void)
 {
     char p[1100]; cfg_path(p, sizeof p);
     FILE *f = fopen(p, "r");
     if (!f) return;
-    char k[64]; int v;
-    while (fscanf(f, " %63[^=]=%d", k, &v) == 2) {
+    char line[300];
+    while (fgets(line, sizeof line, f)) {
+        char *eq = strchr(line, '=');
+        if (line[0] == '[' || line[0] == '#' || line[0] == ';' || !eq) continue;
+        *eq = 0;
+        char *k = cfg_trim(line), *s = cfg_trim(eq + 1);
+        int num = (*s >= '0' && *s <= '9') || (*s == '-' && s[1] >= '0' && s[1] <= '9');
+        int v = atoi(s);
+        if (!strncmp(k, "key", 3) && k[3] >= '1' && k[3] <= '9') {   /* key1..key12 */
+            int i = atoi(k + 3) - 1, d = key_from_text(s);
+            if (i >= 0 && i < 12 && d > 0 && d < 256 && sdl_scan(d)) g_keys[i] = (uint8_t)d;
+            continue;
+        }
+        if (!strcmp(k, "pad_punch")) { snprintf(g_pad_map[0], sizeof g_pad_map[0], "%s", s); continue; }
+        if (!strcmp(k, "pad_kick")) { snprintf(g_pad_map[1], sizeof g_pad_map[1], "%s", s); continue; }
+        if (!strcmp(k, "pad_pause")) { snprintf(g_pad_map[2], sizeof g_pad_map[2], "%s", s); continue; }
+        if (!strcmp(k, "pad_back")) { snprintf(g_pad_map[3], sizeof g_pad_map[3], "%s", s); continue; }
+        if (!strcmp(k, "language")) { snprintf(g_lang_code, sizeof g_lang_code, "%s", s); continue; }
+        if (!num) continue;
+        if (!strcmp(k, "fps")) ov_fps = v != 0;
+        else if (!strcmp(k, "msaa")) g_cfg_msaa = v < 0 ? 0 : v > 8 ? 8 : v;
+        else
         if (!strcmp(k, "fullscreen")) g_cfg.fullscreen = v != 0;
         else if (!strcmp(k, "vsync")) g_cfg.vsync = v != 0;
         else if (!strcmp(k, "music")) g_cfg.music = v < 0 ? 0 : v > 10 ? 10 : v;
@@ -2045,30 +2128,68 @@ static void cfg_load(void)
         else if (!strncmp(k, "detail", 6) && k[6] >= '1' && k[6] <= '7' && !k[7]) g_cfg.det[k[6] - '1'] = v < 0 ? 0 : v > 2 ? 2 : v;
         else if (!strcmp(k, "handicap1") || !strcmp(k, "handicap2"))
             g_cfg.hc[k[8] - '1'] = v < 1 ? 0 : v > 8 ? 7 : v - 1;
-        else if (!strncmp(k, "key", 3)) {                 /* key1..key12: DirectInput scan codes */
-            int i = atoi(k + 3) - 1;
-            if (i >= 0 && i < 12 && v > 0 && v < 256 && sdl_scan(v)) g_keys[i] = (uint8_t)v;
-        }
     }
+    fclose(f);
+}
+
+/* a kulcs=érték sorok kiírása: a meglévő fájl sorait megtartja (a launcher kulcsai, megjegyzések), a sajátjait felülírja */
+static void cfg_write(char (*k)[40], char (*v)[100], int n)
+{
+    char p[1100]; cfg_path(p, sizeof p);
+    static char old[64 * 1024];
+    size_t len = 0;
+    FILE *f = fopen(p, "rb");
+    if (f) { len = fread(old, 1, sizeof old - 1, f); fclose(f); }
+    old[len] = 0;
+    static char done[128];
+    memset(done, 0, sizeof done);
+    f = fopen(p, "w");
+    if (!f) return;
+    int header = 0;
+    for (char *ln = old, *e; *ln; ln = e) {
+        e = ln + strcspn(ln, "\n"); if (*e) *e++ = 0;
+        char *cr = strchr(ln, '\r'); if (cr) *cr = 0;
+        if (!*ln) continue;
+        if (ln[0] == '[') { if (!header) { fprintf(f, "[fxfighter]\n"); header = 1; } continue; }
+        if (!header) { fprintf(f, "[fxfighter]\n"); header = 1; }
+        char *eq = strchr(ln, '=');
+        int hit = -1;
+        if (eq) {
+            size_t kl = (size_t)(eq - ln);
+            while (kl && ln[kl - 1] == ' ') kl--;
+            for (int i = 0; i < n; i++) if (strlen(k[i]) == kl && !strncmp(ln, k[i], kl)) hit = i;
+        }
+        if (hit < 0) fprintf(f, "%s\n", ln);
+        else if (!done[hit]) { fprintf(f, "%s=%s\n", k[hit], v[hit]); done[hit] = 1; }
+    }
+    if (!header) fprintf(f, "[fxfighter]\n");
+    for (int i = 0; i < n; i++) if (!done[i]) fprintf(f, "%s=%s\n", k[i], v[i]);
     fclose(f);
 }
 
 static void cfg_save(void)
 {
-    char p[1100]; cfg_path(p, sizeof p);
-    FILE *f = fopen(p, "w");
-    if (!f) return;
-    fprintf(f, "fullscreen=%d\nvsync=%d\nmusic=%d\nsfx=%d\nrounds=%d\nround_time=%d\nringouts=%d\nrumble=%d\ndifficulty=%d\n",
-            g_cfg.fullscreen, g_cfg.vsync, g_cfg.music, g_cfg.sfx, g_cfg.rounds, g_cfg.round_secs, g_cfg.ringouts, g_cfg.rumble,
-            g_cfg.difficulty);
-    fprintf(f, "handicap1=%d\nhandicap2=%d\nspeed=%d\nring_guard=%d\ninput_buffer=%d\n", g_cfg.hc[0] + 1, g_cfg.hc[1] + 1, g_cfg.speed, g_cfg.ring_guard, g_cfg.input_buffer);
-    for (int i = 0; i < 7; i++) fprintf(f, "detail%d=%d\n", i + 1, g_cfg.det[i]);
-    fprintf(f, "quick_continue=%d\n", g_cfg.quick_cont);
-    fprintf(f, "challenger=%d\n", g_cfg.challenger);
-    fprintf(f, "pause_key=%d\n", g_pause_key);
-    fprintf(f, "autosave_stats=%d\nmodel_detail1=%d\nmodel_detail2=%d\nwide_screen=%d\nwide_fill=%d\nbank_match=%d\nbank_scale=%d\nbank_tex=%d\ntex_dump=%d\ntex_hd=%d\nboss_playable=%d\nplanet_software=%d\npad_player2=%d\n", g_cfg.autosave, g_cfg.lod[0], g_cfg.lod[1], g_cfg.wide, g_cfg.widefill, g_cfg.bankmatch, g_cfg.bankscale, g_cfg.banktex, g_cfg.texdump, g_cfg.texhd, g_cfg.boss, g_cfg.planetsw, g_cfg.pad2);
-    for (int i = 0; i < 12; i++) fprintf(f, "key%d=%d\n", i + 1, g_keys[i]);
-    fclose(f);
+    static char k[100][40], v[100][100];
+    int n = 0;
+#define KV(name, ...) (snprintf(k[n], sizeof k[n], "%s", name), snprintf(v[n], sizeof v[n], __VA_ARGS__), n++)
+    KV("fullscreen", "%d", g_cfg.fullscreen); KV("vsync", "%d", g_cfg.vsync); KV("music", "%d", g_cfg.music); KV("sfx", "%d", g_cfg.sfx);
+    KV("rounds", "%d", g_cfg.rounds); KV("round_time", "%d", g_cfg.round_secs); KV("ringouts", "%d", g_cfg.ringouts); KV("rumble", "%d", g_cfg.rumble);
+    KV("difficulty", "%d", g_cfg.difficulty); KV("handicap1", "%d", g_cfg.hc[0] + 1); KV("handicap2", "%d", g_cfg.hc[1] + 1);
+    KV("speed", "%d", g_cfg.speed); KV("ring_guard", "%d", g_cfg.ring_guard); KV("input_buffer", "%d", g_cfg.input_buffer);
+    for (int i = 0; i < 7; i++) { char nm[16]; snprintf(nm, sizeof nm, "detail%d", i + 1); KV(nm, "%d", g_cfg.det[i]); }
+    KV("quick_continue", "%d", g_cfg.quick_cont); KV("challenger", "%d", g_cfg.challenger); KV("pause_key", "%d", g_pause_key);
+    KV("autosave_stats", "%d", g_cfg.autosave); KV("model_detail1", "%d", g_cfg.lod[0]); KV("model_detail2", "%d", g_cfg.lod[1]);
+    KV("wide_screen", "%d", g_cfg.wide); KV("wide_fill", "%d", g_cfg.widefill); KV("bank_match", "%d", g_cfg.bankmatch);
+    KV("bank_scale", "%d", g_cfg.bankscale); KV("bank_tex", "%d", g_cfg.banktex); KV("tex_dump", "%d", g_cfg.texdump); KV("tex_hd", "%d", g_cfg.texhd);
+    KV("boss_playable", "%d", g_cfg.boss); KV("planet_software", "%d", g_cfg.planetsw); KV("pad_player2", "%d", g_cfg.pad2);
+    KV("fps", "%d", ov_fps);
+    for (int i = 0; i < 12; i++) {                  /* a billentyűk névvel (a launcher is így írja) */
+        char nm[16]; snprintf(nm, sizeof nm, "key%d", i + 1);
+        const char *kn = SDL_GetScancodeName(sdl_scan(g_keys[i]));
+        if (kn && *kn) KV(nm, "%s", kn); else KV(nm, "%d", g_keys[i]);
+    }
+#undef KV
+    cfg_write(k, v, n);
 }
 
 static void cfg_apply(void)
@@ -2967,12 +3088,176 @@ static unsigned dos_menu_input(int p)           /* a menükben P1 bal = IN_BACK,
     return b;
 }
 
+/* a port gyorsgombjai, minden képernyőn: Ctrl+F11 FPS-kijelzés, Ctrl+F12 képmentés (screenshots\) */
+static int g_shot_pending;
+static int port_hotkey(SDL_Keycode k)
+{
+    if (!(SDL_GetModState() & KMOD_CTRL)) return 0;
+    if (k == SDLK_F11) { ov_fps = !ov_fps; cfg_save(); ov_show(T(ov_fps ? "FPS: on" : "FPS: off")); return 1; }
+    if (k == SDLK_F12) { g_shot_pending = 1; return 1; }
+    return 0;
+}
+static void base_dir(char *out, size_t n)          /* a program mappája (a nyelvek, a benchmark eredménye; Androidon a belső files mappa, az indítóé) */
+{
+#ifdef __ANDROID__
+    const char *p = SDL_AndroidGetInternalStoragePath();
+    snprintf(out, n, "%s/", p ? p : ".");
+#else
+    char *b = SDL_GetBasePath();
+    snprintf(out, n, "%s", b ? b : "");
+    if (b) SDL_free(b);
+#endif
+}
+static void save_screenshot(int w, int h)
+{
+    uint8_t *px = malloc((size_t)w * h * 3), *fl = malloc((size_t)w * h * 3);
+    char d[1100], fn[1200];
+    if (px && fl) {
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, px);
+        for (int y = 0; y < h; y++) memcpy(fl + (size_t)y * w * 3, px + (size_t)(h - 1 - y) * w * 3, (size_t)w * 3);
+#ifdef __ANDROID__
+        snprintf(d, sizeof d, "%s", g_pac_dir);         /* a játék mappája: USB-n is látszik */
+#else
+        base_dir(d, sizeof d);
+#endif
+        snprintf(fn, sizeof fn, "%sscreenshots", d); mkdir_p(fn);
+        time_t t = time(NULL); struct tm *tm = localtime(&t);
+        snprintf(fn, sizeof fn, "%sscreenshots/fxfighter_%04d%02d%02d_%02d%02d%02d.png", d, tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec);
+        if (stbi_write_png(fn, w, h, 3, fl, w * 3)) ov_show(T("Screenshot saved"));
+    }
+    free(px); free(fl);
+}
+/* ---- benchmark (--benchmark) és hangolás (--tune <fps>), a launcherből indítva ----
+ * Mindig ugyanaz a jelenet: Magnon és Ashraf gépi harca Ashraf arénájában, képkockánként pontosan egy harci tickkel, függőleges
+ * szinkron és várakozás nélkül. A benchmark a végén kiírja az átlagot és a leglassabb 1%-ot (benchmark.txt, soronként egy futás).
+ * A hangolás a részletességi fokozatokat próbálja a legszebbtől a leggyorsabb felé; az első, ami a leglassabb 5%-ban is tartja
+ * a célt, elmentődik (tune.txt: "1|0 <cél> <fokozat> <FPS>"). */
+static int g_bench_on, g_tune_target;
+#define BENCH_WARM 90
+#define BENCH_N 1440
+#define TUNE_N 300
+static float g_bench_ms[BENCH_N];
+static int g_bench_i, g_bench_variant;
+static Uint64 g_bench_last;
+static Uint32 g_bench_quit;
+static const char *const TUNE_NAMES[] = { "Every detail on", "Floor texture off", "Flat shading", "Fighter textures off", "Background off" };
+#define NTUNE 5
+static void tune_apply(int v)
+{
+    for (int i = 0; i < 7; i++) if (i != 5) g_cfg.det[i] = 1;
+    if (v >= 1) g_cfg.det[4] = 0;
+    if (v >= 2) g_cfg.det[1] = g_cfg.det[3] = 0;
+    if (v >= 3) g_cfg.det[0] = g_cfg.det[2] = 0;
+    if (v >= 4) g_cfg.det[6] = 0;
+}
+static int cmp_desc(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return x < y ? 1 : x > y ? -1 : 0; }
+static float slowest_fps(float *ms, int n, int part)          /* a leglassabb n/part képkocka átlaga, FPS-ben */
+{
+    qsort(ms, (size_t)n, sizeof *ms, cmp_desc);
+    int k = n / part < 1 ? 1 : n / part;
+    double t = 0;
+    for (int i = 0; i < k; i++) t += ms[i];
+    return t > 0 ? (float)(1000.0 * k / t) : 0;
+}
+static void bench_frame(void)
+{
+    Uint64 now = SDL_GetPerformanceCounter();
+    float ms = g_bench_last ? (float)((double)(now - g_bench_last) * 1000.0 / (double)SDL_GetPerformanceFrequency()) : 0;
+    g_bench_last = now;
+    static int frame;
+    if (g_bench_quit) { if (SDL_GetTicks() > g_bench_quit) exit(0); return; }
+    if (++frame <= BENCH_WARM) return;
+    int need = g_tune_target ? TUNE_N : BENCH_N;
+    g_bench_ms[g_bench_i++] = ms;
+    if (g_bench_i < need) return;
+    char d[1100], fn[1200], line[300];
+    base_dir(d, sizeof d);
+    double tot = 0;
+    for (int i = 0; i < g_bench_i; i++) tot += g_bench_ms[i];
+    float avg = tot > 0 ? (float)(1000.0 * g_bench_i / tot) : 0;
+    if (!g_tune_target) {
+        float low = slowest_fps(g_bench_ms, g_bench_i, 100);
+        int w, h; SDL_GL_GetDrawableSize(g_win, &w, &h);
+        time_t t = time(NULL); struct tm *tm = localtime(&t);
+        snprintf(line, sizeof line, "%04d-%02d-%02d %02d:%02d  %.0f FPS %s, %.0f FPS %s  (%dx%d)", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday,
+                 tm->tm_hour, tm->tm_min, avg, T("average"), low, T("slowest 1%"), w, h);
+        snprintf(fn, sizeof fn, "%sbenchmark.txt", d);
+        FILE *f = fopen(fn, "a");
+        if (f) { fprintf(f, "%s\n", line); fclose(f); }
+        printf("benchmark: %s\n", line); fflush(stdout);
+        snprintf(line, sizeof line, "%.0f FPS %s  -  %.0f FPS %s", avg, T("average"), low, T("slowest 1%"));
+        ov_show_long(line, 4000);
+        g_bench_quit = SDL_GetTicks() + 4000;
+        return;
+    }
+    float low = slowest_fps(g_bench_ms, g_bench_i, 20);
+    printf("tune: %s: slowest 5%% %.0f FPS (target %d)\n", TUNE_NAMES[g_bench_variant], low, g_tune_target); fflush(stdout);
+    int ok = low >= g_tune_target;
+    if (!ok && g_bench_variant + 1 < NTUNE) {               /* a következő, gyorsabb fokozat */
+        tune_apply(++g_bench_variant);
+        g_bench_i = 0; frame = BENCH_WARM - 30;
+        snprintf(line, sizeof line, "%s: %s", T("Measuring"), T(TUNE_NAMES[g_bench_variant]));
+        ov_show_long(line, 3000);
+        return;
+    }
+    cfg_load();                                             /* a felhasználó többi beállítása marad, csak a fokozatok változnak */
+    tune_apply(g_bench_variant);
+    cfg_save();
+    snprintf(fn, sizeof fn, "%stune.txt", d);
+    FILE *f = fopen(fn, "w");
+    if (f) { fprintf(f, "%d %d %d %.0f\n", ok, g_tune_target, g_bench_variant, low); fclose(f); }
+    snprintf(line, sizeof line, "%s (%.0f FPS)", T(TUNE_NAMES[g_bench_variant]), low);
+    ov_show_long(line, 3000);
+    g_bench_quit = SDL_GetTicks() + 3000;
+}
+
+/* minden kép végén, a csere előtt (a dosfe.c is ezt hívja) */
+#ifdef __ANDROID__
+int android_setting_poll(char *key, int size, int *value);   /* android.c */
+#endif
+/* a játékbeli menü (Android: PlayMenu) egy változása: alkalmazás és mentés */
+static void port_setting(const char *k, int v)
+{
+    if (!strcmp(k, "fps")) ov_fps = v != 0;
+    else if (!strcmp(k, "music")) g_cfg.music = v < 0 ? 0 : v > 10 ? 10 : v;
+    else if (!strcmp(k, "sfx")) g_cfg.sfx = v < 0 ? 0 : v > 10 ? 10 : v;
+    else return;
+    cfg_apply();
+    cfg_save();
+}
+void port_present(void)
+{
+    int w, h;
+#ifdef __ANDROID__
+    { char k[24]; int v; while (android_setting_poll(k, sizeof k, &v)) port_setting(k, v); }
+#endif
+    SDL_GL_GetDrawableSize(g_win, &w, &h);
+    if (g_shot_pending) { g_shot_pending = 0; save_screenshot(w, h); }
+    ov_draw(w, h);
+    {   /* teszt: FX_OVSHOT=<képkocka>:<fájl.png> - a rendes futás egy képe a feliratokkal, utána kilépés */
+        static int frame;
+        const char *e = getenv("FX_OVSHOT");
+        if (e && ++frame == atoi(e) && strchr(e, ':')) {
+            uint8_t *px = malloc((size_t)w * h * 3), *fl = malloc((size_t)w * h * 3);
+            if (px && fl) {
+                glPixelStorei(GL_PACK_ALIGNMENT, 1);
+                glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_BYTE, px);
+                for (int y = 0; y < h; y++) memcpy(fl + (size_t)y * w * 3, px + (size_t)(h - 1 - y) * w * 3, (size_t)w * 3);
+                stbi_write_png(strchr(e, ':') + 1, w, h, 3, fl, w * 3);
+            }
+            exit(0);
+        }
+    }
+}
+
 static void dos_fe_event(const SDL_Event *e)
 {
     if (e->type == SDL_CONTROLLERDEVICEADDED) pad_added(e->cdevice.which);
     else if (e->type == SDL_CONTROLLERDEVICEREMOVED) pad_removed(e->cdevice.which);
     else if (e->type == SDL_KEYDOWN && !e->key.repeat) {
         SDL_Keycode k = e->key.keysym.sym;
+        if (port_hotkey(k)) return;
         if (k == SDLK_F11 || (k == SDLK_RETURN && (SDL_GetModState() & KMOD_ALT))) {
             g_cfg.fullscreen = !g_cfg.fullscreen; cfg_apply(); cfg_save();
         }
@@ -3826,11 +4111,24 @@ int main(int argc, char **argv)
 #ifdef __ANDROID__
     android_args(&argc, argv);
 #endif
+#ifdef _WIN32
+    /* egy program: magában indítva a launcher, aminek a Play gombja --play-jel indítja újra (külön folyamatként) */
+    if (argc < 2 || !strcmp(argv[1], "--launcher") || strstr(argv[1], "-template") || !strcmp(argv[1], "--import-texts") || !strcmp(argv[1], "--import"))
+        return launcher_main();
+#endif
+    int export_tex = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--benchmark")) g_bench_on = 1;
+        else if (!strcmp(argv[i], "--tune") && i + 1 < argc) { g_bench_on = 1; g_tune_target = atoi(argv[i + 1]); if (g_tune_target < 1) g_tune_target = 60; }
+        else if (!strcmp(argv[i], "--export-textures")) export_tex = 1;
+    }
     if (!try_open_pac(argc, argv)) {
-        fprintf(stderr, "FIGHT.PAC not found. Usage: fxfighter [path/to/FIGHT.PAC]\n");
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "FX Fighter", "FIGHT.PAC not found.\nPut fxfighter next to FIGHT.PAC or pass its path.", NULL);
+        fprintf(stderr, "The game's files were not found (FIGHT.EXE and the FIGHT folder).\n");
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "FX Fighter", "The game's files were not found (FIGHT.EXE and the FIGHT folder).\nImport them in the launcher (Game files page).", NULL);
         return 1;
     }
+    { size_t z; if (!pac_get(&g_pac, "fight/boutgfx/material.mat", &z)) g_dos = 1; }   /* a beállítások mappája ettől függ (DOS / Turbo) */
+    g_cfg_msaa = cfg_peek("msaa", 4);
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0 && SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
 #ifdef __ANDROID__
@@ -3840,16 +4138,16 @@ int main(int argc, char **argv)
 #endif
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
-    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 4);
-    SDL_Window *win = SDL_CreateWindow("FX Fighter Turbo", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, g_cfg_msaa > 0);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, g_cfg_msaa);
+    SDL_Window *win = SDL_CreateWindow("Open Fighter", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                        1280, 960, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
-                                       (getenv("FX_AUTOTEST") ? SDL_WINDOW_HIDDEN : 0));   /* tests: no window on the screen */
+                                       (getenv("FX_AUTOTEST") || export_tex ? SDL_WINDOW_HIDDEN : 0));   /* tests: no window on the screen */
     if (!win) {
         SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
         SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
-        win = SDL_CreateWindow("FX Fighter Turbo", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                               1280, 960, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | (getenv("FX_AUTOTEST") ? SDL_WINDOW_HIDDEN : 0));
+        win = SDL_CreateWindow("Open Fighter", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                               1280, 960, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | (getenv("FX_AUTOTEST") || export_tex ? SDL_WINDOW_HIDDEN : 0));
     }
     if (!win) { fprintf(stderr, "window: %s\n", SDL_GetError()); return 1; }
     g_win = win;
@@ -3898,6 +4196,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--fight")) g_debug_fight = 1;
         else if (!strcmp(argv[i], "--screen") && i + 1 < argc) { if (!strcmp(argv[++i], "fe3d")) screen = 1; }
     }
+    if (g_bench_on) { p1 = 1; p2 = 7; arena = 7; demo = 1; g_debug_fight = 1; }   /* mindig ugyanaz a jelenet */
     md = pac_get(&g_pac, "fight/fighters/shadow0.dat", &sz);
     if (md) model_load_all(md, sz, &g_shadow, 1);
     md = pac_get(&g_pac, "fight/fighters/f0.ani", &sz);
@@ -3919,7 +4218,15 @@ int main(int argc, char **argv)
         }
         if (base) SDL_free(base);
         cfg_load();
+        {   char ld[1100];                         /* a port feliratainak nyelve: lang/game/<kód>.txt (options.cfg language=, üres: a rendszeré) */
+            base_dir(ld, sizeof ld);
+            strncat(ld, "lang", sizeof ld - strlen(ld) - 1);
+            lang_load(ld, g_lang_code);
+        }
+        if (export_tex) { g_cfg.texdump = 1; dump_all_textures(); return 0; }   /* a launcher gombja: minden textúra kimentése */
+        if (g_tune_target) tune_apply(0);
         cfg_apply();
+        if (g_bench_on) { SDL_GL_SetSwapInterval(0); music_set_volume(0); sfx_set_volume(0); srand(1234u); }
         for (int i = 0; i < SDL_NumJoysticks(); i++) pad_added(i);
         if (g_dos && !g_debug_fight) {          /* DOS: a saját menük (dosfe.c) */
             DosFeHost host = { &g_pac, win, g_pac_dir, dos_menu_input, di_scan, dos_fe_event, dos_fe_config, dos_name_scene };
@@ -3929,7 +4236,7 @@ int main(int argc, char **argv)
         if (!g_debug_fight && !g_dos_fe) g_fe_ok = fe_load();
         video_dirs_init();
     } else if (getenv("FX_PREFDIR")) cfg_load();   /* tests: screenshots with a given options.cfg */
-    srand(shot ? 1234u : (unsigned)SDL_GetTicks() ^ 0x5eed);
+    srand(shot || g_bench_on ? 1234u : (unsigned)SDL_GetTicks() ^ 0x5eed);
     if (g_dos && tex_dump_on()) dump_all_textures();   /* tex_dump: induláskor minden textúra kimentése */
 
     if (g_debug_fight || (shot && screen < 0)) {
@@ -4058,6 +4365,7 @@ int main(int argc, char **argv)
             } else if (e.type == SDL_KEYDOWN && !e.key.repeat) {
                 Fighter *a = &g_f[0], *b = &g_f[1];
                 SDL_Keycode k = e.key.keysym.sym;
+                if (port_hotkey(k)) continue;
                 if (g_state == ST_VIDEO) { if (k != SDLK_F11) { video_key(k); continue; } }
                 if (g_state == ST_CREDITS) { if (k == SDLK_ESCAPE || k == SDLK_SPACE) g_cr.abort = 1; continue; }
                 if (g_state == ST_FIGHT && g_fe_mode == 0 && g_dos_fe) { dos_fe_return(DOSFE_RES_ABORT); continue; }
@@ -4154,6 +4462,7 @@ int main(int argc, char **argv)
         last = now;
         if (dt > 0.25) dt = 0.25;
         if (getenv("FX_SPEED")) dt *= atof(getenv("FX_SPEED"));   /* testing: fast forward */
+        if (g_bench_on) dt = tick_secs();                 /* benchmark: képkockánként pontosan egy harci tick */
         acc += dt;
         if (g_state == ST_VIDEO) { video_update(dt); acc = 0; }
         else if (g_state == ST_CREDITS) { credits_update(dt); acc = 0; }
@@ -4197,8 +4506,10 @@ int main(int argc, char **argv)
         g_wd_stage = "swap";
         if (g_dcont.on && getenv("FX_DCONT_SHOT") && g_dcont.left < 11.5)   /* teszt: kép a folytatás-képernyőről */
             return screenshot_mode(getenv("FX_DCONT_SHOT"), win);
+        port_present();
         SDL_GL_SwapWindow(win);
-        if (!g_cfg.vsync) SDL_Delay(1);
+        if (g_bench_on) bench_frame();
+        else if (!g_cfg.vsync) SDL_Delay(1);
     }
     for (int i = 0; i < 2; i++) if (g_pad[i]) SDL_GameControllerClose(g_pad[i]);
     audio_shutdown();

@@ -1,0 +1,17 @@
+# texts: game
+# Write the translations after the arrows, save it as UTF-8, name it after the language (de-game.txt, fr-game.txt ...)
+# and load it with the launcher's button. A line without a translation stays English.
+# The game's own menus are pictures in the original data: they cannot be translated here. These are the texts the port writes.
+language => Magyar
+
+FPS: on => FPS: be
+FPS: off => FPS: ki
+Screenshot saved => Kép elmentve
+average => átlag
+slowest 1% => leglassabb 1%
+Measuring => Mérés
+Every detail on => Minden részlet be
+Floor texture off => Padlótextúra ki
+Flat shading => Lapos árnyalás
+Fighter textures off => Harcostextúrák ki
+Background off => Háttér ki

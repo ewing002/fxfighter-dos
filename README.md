@@ -18,22 +18,28 @@ against the original; see `docs/DOS.md` for the state of each part (in Hungarian
 
 ## Running
 
-Put `fxfighter.exe` and `SDL2.dll` next to `FIGHT.EXE` and the `FIGHT\` folder, then run `fxfighter.exe`.
-Music tracks, if you have them, go in a `music\` folder next to the EXE (`trackNN.ogg`).
+Run `fxfighter.exe`: it opens the launcher. On its **Game files** page import your own copy of the game: the CD image (`.iso`), a `.zip`,
+or `FIGHT.EXE` in the game's folder (ripped CD audio tracks next to the image, `02 ….ogg` …, become the music). You can also put `FIGHT.EXE`
+and the `FIGHT\` folder next to the EXE by hand; music goes in a `music\` folder (`trackNN.ogg`).
 
 Settings are saved in `%APPDATA%\FXFighter\DOS\options.cfg`. Hiscores and statistics are saved in the same folder.
 
-A launcher, `fxfighter-dos-launcher.exe`, edits these settings with normal controls, saves them and starts the game.
-It starts the game by itself after 10 seconds unless you press a key or move the mouse; the delay can be changed or turned off.
+The launcher ("Open Fighter", the port's own name; its background and icon are drawn by `tools/make_art.py`, nothing of the original artwork) is part of `fxfighter.exe` (the same window as the other ports): display, sound, keyboard, controller, fight, game, language
+and game files pages. It starts the game by itself after 10 seconds unless you press a key or move the mouse; the delay can be changed or
+turned off. Every addition to the original can be switched off one by one, or all at once with **Original**. It also has a benchmark,
+tuning to a target FPS, texture export, and language files (`lang\<code>.txt`, `lang\game\<code>.txt`; Hungarian is included).
+In the game: F11 fullscreen, Ctrl+F11 FPS counter, Ctrl+F12 screenshot. The full manual is `manual.html` (English and Hungarian).
 
 ## Android
 
-`FXFighter-nodata.apk` on the releases page runs on Android 6.0+ (arm64 and 32-bit ARM). It contains no game data.
-Install it, choose "Import game files" in the launcher and pick a folder or a ZIP file that holds `FIGHT.EXE`, the `FIGHT\` folder
+`FXFighter-nodata.apk` on the releases page runs on Android 7.0+ (arm64 and 32-bit ARM). It contains no game data.
+Install it, open the **Game files** page of the launcher and import a folder or a ZIP file that holds `FIGHT.EXE`, the `FIGHT\` folder
 and, if you have the music, `trackNN.ogg` files.
 
-- Touch controls: eight-way pad on the left, PUNCH and KICK on the right (touch between them for both), ESC, pause and a letter keyboard.
-- HD textures: "Import HD textures" takes the PNG or TGA files from a folder or a ZIP (see the texture section below for the file names).
+- Touch controls: eight-way pad on the left, PUNCH and KICK on the right (touch between them for both), ESC, pause, a letter keyboard and a menu button.
+  The pad and the buttons can be moved and resized; their visibility and transparency can be set.
+- The menu button (or Back during a fight) opens a drop-down menu over the paused game: FPS, volume, touch buttons, leave the match.
+- HD textures: "Export the textures" saves them on the phone too; "Import HD textures" takes the PNG or TGA files from a folder or a ZIP (see the texture section below for the file names).
 - Bluetooth and USB controllers use the same code as on the PC, but have not been tested on Android yet.
 - Build: `py -I android/build.py --nodata` (NDK, SDK build-tools and JDK 17, no Gradle). Details: `docs/ANDROID.md` (in Hungarian).
 
@@ -73,17 +79,11 @@ Install the MSYS2 MinGW64 packages for gcc, SDL2 and libvorbis, then from the re
 ```
 gcc -O2 -std=c11 -Wall -Wno-unused-function -Dmain=SDL_main -I/c/msys64/mingw64/include/SDL2 \
   src/main.c src/assets.c src/fight.c src/audio.c src/ui.c src/fe3d.c src/fe3d_gl.c src/fe3d_vm.c \
-  src/video.c src/sprfx.c src/dosfe.c src/wdstack.c \
+  src/video.c src/sprfx.c src/dosfe.c src/wdstack.c src/overlay.c src/lang.c src/lui.c src/launcher.c \
   -L/c/msys64/mingw64/lib -lmingw32 -lSDL2main -lSDL2 -Wl,-Bstatic -lvorbisfile -lvorbis -logg -Wl,-Bdynamic \
-  -lopengl32 -mwindows -o build-win/fxfighter.exe
+  -lopengl32 -lcomdlg32 -lgdi32 -lshell32 -lole32 -luser32 -mwindows -o build-win/fxfighter.exe
 ```
 
-Launcher:
-
-```
-windres -i launcher/dos_launcher.rc -o res.o
-gcc -O2 -municode -mwindows launcher/dos_launcher.c res.o -o fxfighter-dos-launcher.exe -lcomctl32 -lshell32 -lole32 -luuid
-```
 
 ## Credits and legal
 

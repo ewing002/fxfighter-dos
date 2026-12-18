@@ -1,6 +1,6 @@
 name: Build
 
-# Builds the DOS port and its launcher on Windows (MSYS2 MinGW64).
+# Builds the DOS port (the launcher is part of fxfighter.exe) on Windows (MSYS2 MinGW64).
 # The repository has no game data, so this only checks that everything compiles.
 on:
   push:
@@ -26,21 +26,19 @@ jobs:
             mingw-w64-x86_64-SDL2
             mingw-w64-x86_64-libvorbis
             mingw-w64-x86_64-libogg
+            mingw-w64-x86_64-python
 
-      - name: Build the game
+      - name: Build the game (with its launcher)
         run: |
           mkdir -p build-win
-          gcc -O2 -std=c11 -Wall -Wno-unused-function -Dmain=SDL_main -I/mingw64/include/SDL2 \
+          python tools/make_art.py ico build-win/fxfighter.ico
+          printf '1 ICON "fxfighter.ico"\n1 24 "../launcher/dos_launcher.manifest"\n' > build-win/icon.rc
+          windres build-win/icon.rc -O coff -o build-win/icon.o
+          gcc -O2 -std=c11 -Wall -Wno-unused-function -Wno-missing-braces -Dmain=SDL_main -I/mingw64/include/SDL2 \
             src/main.c src/assets.c src/fight.c src/audio.c src/ui.c src/fe3d.c src/fe3d_gl.c src/fe3d_vm.c \
-            src/video.c src/sprfx.c src/dosfe.c src/wdstack.c \
+            src/video.c src/sprfx.c src/dosfe.c src/wdstack.c src/overlay.c src/lang.c src/lui.c src/launcher.c build-win/icon.o \
             -L/mingw64/lib -lmingw32 -lSDL2main -lSDL2 -Wl,-Bstatic -lvorbisfile -lvorbis -logg -Wl,-Bdynamic \
-            -lopengl32 -mwindows -o build-win/fxfighter.exe
-
-      - name: Build the launcher
-        run: |
-          windres -i launcher/dos_launcher.rc -o build-win/launcher_res.o
-          gcc -O2 -Wall -municode -mwindows launcher/dos_launcher.c build-win/launcher_res.o \
-            -o build-win/fxfighter-dos-launcher.exe -lcomctl32 -lshell32 -lole32 -luuid
+            -lopengl32 -lcomdlg32 -lgdi32 -lshell32 -lole32 -luser32 -mwindows -o build-win/fxfighter.exe
 
       - name: Build the simulator
         run: gcc -O2 -Isrc tests/fightsim.c src/fight.c src/assets.c -lm -o build-win/fs.exe
@@ -50,4 +48,6 @@ jobs:
           name: fxfighter-dos-windows
           path: |
             build-win/fxfighter.exe
-            build-win/fxfighter-dos-launcher.exe
+            lang/
+            docs/manual.html
+            assets/launcher_scene.bmp

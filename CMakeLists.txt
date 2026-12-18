@@ -10,7 +10,7 @@ if(ANDROID)
   set(SDL_TEST OFF CACHE BOOL "" FORCE)
   add_subdirectory(${SDL2_SRC} sdl2)
   add_library(main SHARED src/main.c src/assets.c src/fight.c src/audio.c src/ui.c src/fe3d.c src/fe3d_gl.c src/fe3d_vm.c
-    src/video.c src/sprfx.c src/dosfe.c src/wdstack.c src/gles.c src/android.c third_party/stb_vorbis.c)
+    src/video.c src/sprfx.c src/dosfe.c src/wdstack.c src/gles.c src/android.c src/overlay.c src/lang.c third_party/stb_vorbis.c)
   # mint a PC-n: előjeles char, összevont szorzás-összeadás nélkül
   target_compile_options(main PRIVATE -fsigned-char -ffp-contract=off -Wall -Wno-unused-function)
   set_source_files_properties(third_party/stb_vorbis.c PROPERTIES COMPILE_OPTIONS -w)
@@ -20,7 +20,12 @@ endif()
 find_package(SDL2 REQUIRED)
 find_package(OpenGL REQUIRED)
 
-add_executable(fxfighter WIN32 src/main.c src/assets.c src/fight.c src/audio.c src/ui.c src/fe3d.c src/fe3d_gl.c src/fe3d_vm.c src/video.c src/sprfx.c src/dosfe.c src/wdstack.c)
+add_executable(fxfighter WIN32 src/main.c src/assets.c src/fight.c src/audio.c src/ui.c src/fe3d.c src/fe3d_gl.c src/fe3d_vm.c src/video.c src/sprfx.c src/dosfe.c src/wdstack.c
+  src/overlay.c src/lang.c)
+if(WIN32)   # a launcher a fxfighter.exe része (src/launcher.c, az ablak: src/lui.c)
+  target_sources(fxfighter PRIVATE src/lui.c src/launcher.c)
+  target_link_libraries(fxfighter PRIVATE comdlg32 gdi32 shell32 ole32 user32)
+endif()
 target_include_directories(fxfighter PRIVATE ${SDL2_INCLUDE_DIRS})
 if(TARGET SDL2::SDL2)
   target_link_libraries(fxfighter PRIVATE SDL2::SDL2main SDL2::SDL2 OpenGL::GL)

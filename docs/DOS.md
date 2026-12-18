@@ -136,22 +136,33 @@ A nem használt képekhez (DRAW, SUDDEATH, CONTINUE) a megfelelő játékmenet-�
   a harcos a harc vonalán kifelé csúszik (5 cm-es lépésekben, tickenként legfeljebb 10-szer). Az eredeti DOS-os viselkedéssel nem vetettük össze.
 - Teszt: `--demo --arena 1 --p1 1 --p2 4 --ticks -15 --screenshot ro.ppm` (a kiesés után 15 tickkel készít képet).
 
-## Indító (DOS)
-- `launcher/dos_launcher.c` (Win32, MinGW): külön indító a DOS-os porthoz. A beállításokat a DOS-os mappába írja: `%APPDATA%\FXFighter\DOS\options.cfg`
-  (`FX_PREFDIR` felülírja). A fájl ismeretlen soraihoz (`key1..12`, `detail1..7`, `pause_key`) nem nyúl.
-- Beállítások: teljes képernyő, VSync, SCREEN WIDE, statisztika-mentés, részletes modell P1/P2, zene és hangeffektek (0–10), nehézség (0–7),
-  játékseb. (0–3: `*` … `****`), hendikep P1/P2 (1–8), kieséses győzelem, ring-védelem, rezgés, kihívó, gyors folytatás.
-- A launcher a `fxfighter.exe` mellett van, a FIGHT.EXE és a FIGHT\ mappa ugyanott. Az indító a játékot paraméter nélkül indítja.
-- Fordítás (a `D:i\compiled\Fx Fighter\` mappába):
-  `windres -i launcher/dos_launcher.rc -o res.o` majd
-  `gcc -O2 -municode -mwindows launcher/dos_launcher.c res.o -o fxfighter-dos-launcher.exe -lcomctl32 -lshell32 -lole32 -luuid`.
-- Teszt: `fxfighter-dos-launcher.exe --check` (beolvassa és visszaírja a beállításokat, 0-val lép ki).
-- Nincs benne a billentyűkiosztás szerkesztése (a játékbeli menü és a `key1..12` sorok használhatók).
-- Launcher-szabályok (mint a Tristan és a Walker launcherénél): az ablak a képernyő közepén nyílik és előtérbe kerül; beavatkozás
-  nélkül a beállított idő után magától indítja a játékot (Auto-start: Off/3/5/10/15/20/30/60 s, alapból 10, a `launcher.cfg`-ben
-  `autostart=N`). A visszaszámlálás a Play gombon látszik („Play (9)”); az első 1 mp után az egér 4 pixelnél nagyobb mozdulata vagy egy
-  lenyomott gomb/billentyű leállítja. Ha a játékfájlok hiányoznak, nincs visszaszámlálás. Teszt: `FXDOS_LAUNCHER_TEST=1` kikapcsolja a
-  bemenetfigyelést (ellenőrizve: 3 mp-es beállítással elindul, Off-nál nem, egérmozdulatra leáll).
+## Indító (launcher, a fxfighter.exe része)
+- `src/launcher.c` (az FX Fighter oldalai) és `src/lui.c` / `src/lang.c` (a portok közös launcher-ablaka és nyelvi fájljai, a Walker portból:
+  `D:\ai\workdir\walker-amiga\docs\launcher-howto.md`). Egyetlen exe: magában indítva (vagy `--launcher`-rel) a launcher, a Play `--play`-jel
+  indítja újra a programot. Az első paraméterként mappát kapó hívás (tesztek) a launcher nélkül indul.
+- A beállítások közösek a játékkal: `%APPDATA%\FXFighter\DOS\options.cfg` (`FX_PREFDIR` felülírja), `[fxfighter]` szakaszfejjel (a Windows-ini
+  olvasóhoz). A játék `cfg_load` soronként olvas, a szám nélküli értékeket (nyelv, billentyűnevek, kontrollergombok) külön kezeli; a `cfg_save`
+  (`cfg_write`) a meglévő sorokat megtartja és csak a sajátjait írja felül. A billentyűk (`key1..12`) SDL-névvel mentődnek (`C`, `Left`, `,`);
+  a régi számos (DirectInput) értékeket a launcher induláskor névre cseréli (`key_names`), a játék mindkettőt érti.
+- Oldalak: Display, Sound, Keyboard, Controller, Fight, Game, Language, Game files. A Fight a harc szabályai és a harci kiegészítések (a szabály
+  szerinti hét oldal mellé: a Game oldalra nem fértek ki). Szűrők és CRT-effektek nincsenek: a harc 3D-ben, az ablak felbontásában készül.
+- **Original:** minden kiegészítés ki (`msaa`, `fps`, `wide_fill`, `bank_match`, `bank_tex`, `tex_hd`, `boss_playable`, `ring_guard`,
+  `input_buffer`, `challenger`, `quick_continue` = 0, `planet_software` = 1).
+- **Kontroller:** `pad_punch`, `pad_kick`, `pad_pause`, `pad_back` (vesszővel elválasztott SDL-gombnevek; `main.c`: `pad_held`, `pad_in_list`).
+- **Játékfájlok:** import `.iso`-ból vagy `.zip`-ből (a Windows `tar.exe`-je bontja ki), vagy a kiválasztott `FIGHT.EXE` mappájából; a lemezkép
+  melletti `NN ….ogg` sávok a `music\trackNN.ogg`-ba kerülnek. Teszt ablak nélkül: `fxfighter.exe --import <iso>`.
+- **Képek (ikon, háttér):** saját rajzolásúak, kódból (`tools/make_art.py`: sötét ring, zöld kiemelés, két sziluett; az ikon egy „F” a gyűrűben).
+  Az eredeti játék grafikájából semmi nem készül, ezért a repóba és a kiadásba is mehetnek: `assets/launcher_scene.bmp` (a launcher a `data\`
+  mappából olvassa az exe mellett), az ikon a `build.sh`-ban készül és kerül az exébe (a CI is így). A port neve: **Open Fighter** (launcher
+  címe, ablak, androidos alkalmazás neve); az eredeti játék nevét nem rajzoljuk logóként.
+- **FPS és üzenetek:** `src/overlay.c` (Windowson Segoe UI GDI-vel, Androidon Roboto a `GameActivity.renderText`-tel, GL-textúraként).
+  `port_present()` minden kép végén (a `dosfe.c` is hívja). Ctrl+F11: FPS, Ctrl+F12: képmentés (`screenshots\*.png`).
+- **Benchmark / hangolás:** `--benchmark` (Magnon–Ashraf gépi harc, képkockánként egy tick, szinkron nélkül; 90 bemelegítő, 1440 mért kép;
+  `benchmark.txt`), `--tune <fps>` (öt részletességi fokozat, a leglassabb 5% alapján; `tune.txt`). `--export-textures`: minden textúra ki, rejtett ablakkal.
+- **Nyelvek:** `lang\<kód>.txt` (launcher), `lang\game\<kód>.txt` (a port feliratai a játékban). A játék saját menüi képek, nem fordíthatók.
+- Teszt: `FXDOS_LAUNCHER_TEST=1` (a bemenet nem állítja le a visszaszámlálást), `FXDOS_LAUNCHER_TEST_SHOT=<oldal>:<fájl.bmp>` (egy oldal képe,
+  kilépés), `FXDOS_LAUNCHER_NOART=1` (nincs háttérkép-rajzolás), `FX_OVSHOT=<képkocka>:<fájl.png>` (a játék képe a feliratokkal).
+- Verzió: `VERSION` a `src/launcher.c`-ben; Androidon a `versionName`/`versionCode` az `android/app/AndroidManifest.xml`-ben (együtt emelendők).
 
 ## Fekvő harcos a talajon (saját javítás)
 - A talajszintet a legalacsonyabb csúcs adta (`lowest_joint`); fekvő harcosnál (a legyőzött, mozdulat stance 7) egyetlen kilógó testrész
@@ -163,7 +174,7 @@ A nem használt képekhez (DRAW, SUDDEATH, CONTINUE) a megfelelő játékmenet-�
 
 ## Játszható főellenség (port-bővítés: `boss_playable`)
 - A 9-es harcos (Rygil, az egyjátékos mód utolsó ellenfele) teljes adat (modell, textúra, mozdulatok, `f9.brp` videó), de a választón csak 8 portré van.
-  A `boss_playable` kapcsoló (launcher: „Playable boss”; alapból ki) bekapcsolva a választáskor a Fel gombot nyomva tartva (és ütés / rúgás) a 9-es
+  A `boss_playable` kapcsoló (launcher: Fight oldal, „Playable boss”; alapból ki) bekapcsolva a választáskor a Fel gombot nyomva tartva (és ütés / rúgás) a 9-es
   harcos a választás: a név (RYGIL) és az ajtó-videó (`f9.brp`) átvált, a kijelölő keret eltűnik. Egy és két játékos módban is működik.
 - A VS-képernyőn a 9-eshez nincs saját videó, ott az ablak üres marad (a név látszik); az egyjátékos módban a létra végén a saját fogja magát (tükörharc, `f9b.cmp`).
 - Teszt: `FX_DOSFE_STATE=0x14 FX_DOSFE_INPUT="30:P1UP 30:P1PUNCH" FX_DOSFE_FRAMES=110 FX_DOSFE_SHOT=x.ppm` a `boss_playable=1` beállítással.

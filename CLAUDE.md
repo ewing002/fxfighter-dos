@@ -25,6 +25,10 @@ nagy része a Turbóból öröklött: a benne lévő `0x4xxxxx` címek a Turbo `
   Kész a torna (`tour_register`, `tour_bracket`, `tour_advance`, `tour_result`: regisztráció, párosítás, fa, meccsek, végeredmény).
   Kész a DETAIL LOW (low-poly `fl%d.dat`), a SCREEN WIDE (sávos nézet, F6) és az AUTOSAVE STATS (`statinfo.dat`).
 - **Kész:** androidos változat (GLES 1.1, érintőgombok, indító, ZIP-import; `android/build.py`). Leírás: `docs/ANDROID.md`.
+- **Kész:** egységes launcher a Walker port alapján (`C:\Users\pmiha\.claude\CLAUDE.md` „Játékportok egységes felülete”, `D:\ai\workdir\walker-amiga\docs\launcher-howto.md`):
+  PC-n a `fxfighter.exe` része (`src/launcher.c`, `src/lui.c`, `src/lang.c`), Androidon a `portui` csomag (`LauncherActivity`, `PlayMenu`, `TouchPad`).
+  A launcher háttere és az ikon saját rajzolású (`tools/make_art.py`, `assets/`), a port neve Open Fighter. Közös `options.cfg`, FPS és üzenetek (`src/overlay.c`), benchmark/hangolás, textúra-kimentés, nyelvi fájlok (`lang/`), leírás (`docs/manual.html`).
+  Részletek: `docs/DOS.md` „Indító”, `docs/ANDROID.md`. Build: `D:\ai\workdir\Fx Fighter\tools\build.sh [copy]` (a `copy` a `lang` és a `manual.html` mappát is viszi).
 - **Hiányzik:**
   a DOS EXE-ből kinyert táblák (most a Turbóé fut).
 - **Visszafejtés:** Ghidra fej nélkül (`D:\ai\workdir\Fx Fighter\tools\ghidra_dos.bat`, szkriptek: `tools/ghidra/`), dekompilált kód:

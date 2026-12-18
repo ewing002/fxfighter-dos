@@ -117,6 +117,7 @@ static const DosFeScene *g_scene;             /* a névbeírás 3D jelenete (a h
 static const uint8_t *g_under;                /* a 3D réteg alatti lap (pl. a bolygók panorámája), NULL = nincs */
 static void (*g_gl3d)(int x, int y, int w, int h);   /* a dosfe saját 3D rétege (a bolygók GL-ben), NULL = nincs */
 static void render_page(const uint8_t *pg);
+void port_present(void);                      /* main.c: FPS, üzenetek, képmentés a csere előtt */
 
 static void test_dump(void)
 {
@@ -163,6 +164,7 @@ static void show(const uint8_t *pg)
     }
     pump();
     render_page(pg);
+    port_present();
     SDL_GL_SwapWindow(H.win);
 }
 

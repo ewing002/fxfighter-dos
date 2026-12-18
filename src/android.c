@@ -39,6 +39,62 @@ unsigned touch_bits(void)
 
 int touch_pressed(void) { return SDL_AtomicSet(&g_new, 0); }
 
+/* a lenyíló menü (PlayMenu) változásai: a Java szálán jönnek, a játék a saját szálán veszi ki őket (android_setting_poll) */
+static SDL_SpinLock g_set_lock;
+static struct { char key[24]; int value; } g_set[16];
+static int g_nset;
+JNIEXPORT void JNICALL Java_org_fxfighterport_dos_GameActivity_nativeSetting(JNIEnv *env, jclass cls, jstring key, jint value)
+{
+    (void)cls;
+    const char *k = (*env)->GetStringUTFChars(env, key, NULL);
+    if (!k) return;
+    SDL_AtomicLock(&g_set_lock);
+    if (g_nset < 16) { snprintf(g_set[g_nset].key, sizeof g_set[0].key, "%s", k); g_set[g_nset].value = value; g_nset++; }
+    SDL_AtomicUnlock(&g_set_lock);
+    (*env)->ReleaseStringUTFChars(env, key, k);
+}
+int android_setting_poll(char *key, int size, int *value)
+{
+    int got = 0;
+    SDL_AtomicLock(&g_set_lock);
+    if (g_nset > 0) {
+        snprintf(key, (size_t)size, "%s", g_set[0].key); *value = g_set[0].value;
+        memmove(g_set, g_set + 1, sizeof g_set[0] * (size_t)--g_nset);
+        got = 1;
+    }
+    SDL_AtomicUnlock(&g_set_lock);
+    return got;
+}
+
+/* A szöveg Androidon a rendszer betűtípusával (Roboto): GameActivity.renderText -> {szélesség, magasság, ARGB ...}; *alpha: malloc-olt alfa */
+int android_render_text(const char *utf8, int size, int *w, int *h, Uint8 **alpha)
+{
+    JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
+    jobject act = (jobject)SDL_AndroidGetActivity();
+    int ok = 0;
+    if (!env || !act) return 0;
+    jclass c = (*env)->GetObjectClass(env, act);
+    jmethodID m = (*env)->GetMethodID(env, c, "renderText", "(Ljava/lang/String;I)[I");
+    jstring s = (*env)->NewStringUTF(env, utf8);
+    jintArray r = m && s ? (jintArray)(*env)->CallObjectMethod(env, act, m, s, (jint)size) : NULL;
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (r) {
+        jsize n = (*env)->GetArrayLength(env, r);
+        jint *p = (*env)->GetIntArrayElements(env, r, NULL);
+        if (p && n >= 2 && p[0] > 0 && p[1] > 0 && n >= 2 + p[0] * p[1] && (*alpha = malloc((size_t)p[0] * p[1]))) {
+            *w = p[0]; *h = p[1];
+            for (int i = 0; i < p[0] * p[1]; i++) (*alpha)[i] = (Uint8)((unsigned)p[2 + i] >> 24);
+            ok = 1;
+        }
+        if (p) (*env)->ReleaseIntArrayElements(env, r, p, JNI_ABORT);
+        (*env)->DeleteLocalRef(env, r);
+    }
+    if (s) (*env)->DeleteLocalRef(env, s);
+    (*env)->DeleteLocalRef(env, c);
+    (*env)->DeleteLocalRef(env, act);
+    return ok;
+}
+
 void android_args(int *argc, char **argv)
 {
     int n = 1;
